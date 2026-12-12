@@ -6,14 +6,14 @@
 <article class="dashboard-page">
   <section class="dashboard-stats grid" aria-label="Monthly summary">
     <article>
-      <a href="/dashboard?type=income&amp;date={{ filters.date|urlencode }}" data-placement="bottom"
+      <a href="/dashboard?type=income&amp;date_type={{ filters.date_type().as_str() }}&amp;date={{ filters.date|urlencode }}" data-placement="bottom"
         data-tooltip="Total income matching the current filters. Click to see it per month and account">
         <small class="muted">Income</small>
         <strong class="stat-value income">{{ formatted_income }}</strong>
       </a>
     </article>
     <article>
-      <a href="/dashboard?date={{ filters.date|urlencode }}" data-placement="bottom"
+      <a href="/dashboard?date_type={{ filters.date_type().as_str() }}&amp;date={{ filters.date|urlencode }}" data-placement="bottom"
         data-tooltip="Total expenses matching the current filters. Click to see them per month and account">
         <small class="muted">Spent</small>
         <strong class="stat-value expense">{{ formatted_expenses }}</strong>
@@ -222,8 +222,9 @@
     const form = document.querySelector("#transaction-filters");
     if (!form) return;
 
+    // Includes controls outside the form that belong to it.
     // "change" fires when a text field is blurred or enter is pressed, but not while typing.
-    for (const filter of form.querySelectorAll("input, select")) {
+    for (const filter of form.elements) {
       filter.addEventListener("change", () => form.requestSubmit());
     }
 

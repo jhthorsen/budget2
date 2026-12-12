@@ -1,13 +1,21 @@
 {% extends "layouts/base.html" %}
 
-{% block title %}{% if is_income %}Income{% else %}Spending{% endif %} by account{% endblock %}
+{% block title %}{{ self.title() }}{% endblock %}
 
 {% block content %}
 <article class="overview-page">
-  <h1 id="monthly_title">{% if is_income %}Income{% else %}Spending{% endif %} by account</h1>
+  <h1 id="monthly_title">{{ self.title() }}</h1>
+
+  <div id="date_type" role="group" aria-label="Date to sum by">
+    {% for option in [model::DateType::Billed, model::DateType::Processed] %}
+    <a href="/dashboard?date_type={{ option.as_str() }}{% if is_income %}&amp;type=income{% endif %}{% if !date.is_empty() %}&amp;date={{ date|urlencode }}{% endif %}"
+      role="button" {% if *option == date_type %}aria-current="true"{% else %}class="outline"{% endif %}>{{ self.title_for(option) }}</a>
+    {% endfor %}
+  </div>
 
   {% if !months.is_empty() %}
   <form id="month_filter" action="/dashboard" method="get">
+    <input type="hidden" name="date_type" value="{{ date_type.as_str() }}">
     {% if is_income %}<input type="hidden" name="type" value="income">{% endif %}
     <input type="hidden" name="date" value="{{ month_from }}..{{ month_to }}">
     <div id="date_range" class="flex-wrap" role="group" aria-label="Filter by months">
@@ -30,7 +38,9 @@
   </form>
   {% endif %}
 
-  {% if table.accounts.is_empty() %}
+  {% if months.is_empty() && date_type == model::DateType::Billed %}
+  <p class="muted">No transactions have a billing date. Select a billing date column when importing to see them here.</p>
+  {% else if table.accounts.is_empty() %}
   <p class="muted">No {% if is_income %}income{% else %}spending{% endif %} in this period.</p>
   {% else %}
   <div class="monthly-scroll" role="region" aria-labelledby="monthly_title" tabindex="0">
@@ -39,16 +49,16 @@
         <tr>
           <th scope="col">Month</th>
           {% for account in table.accounts %}
-          <th scope="col"><a href="/transactions?date={{ table.date }}&amp;account={{ account.name|urlencode }}">{{ account.name }}</a></th>
+          <th scope="col"><a href="/transactions?date_type={{ date_type.as_str() }}&amp;date={{ table.date }}&amp;account={{ account.name|urlencode }}">{{ account.name }}</a></th>
           {% endfor %}
         </tr>
       </thead>
       <tbody>
         {% for month in table.months %}
         <tr>
-          <th scope="row"><a href="/transactions?date={{ month.date }}">{{ month.label }}</a></th>
+          <th scope="row"><a href="/transactions?date_type={{ date_type.as_str() }}&amp;date={{ month.date }}">{{ month.label }}</a></th>
           {% for amount in month.amounts %}
-          <td><a href="/transactions?date={{ month.date }}&amp;account={{ table.accounts[loop.index0].name|urlencode }}" {% if amount.is_zero() %} class="muted" {% endif %}>{{ amount }}</a></td>
+          <td><a href="/transactions?date_type={{ date_type.as_str() }}&amp;date={{ month.date }}&amp;account={{ table.accounts[loop.index0].name|urlencode }}" data-placement="left" data-tooltip="{{ amount.tooltip() }}"{% if amount.is_zero() %} class="muted"{% endif %}>{{ amount }}</a></td>
           {% endfor %}
         </tr>
         {% endfor %}
@@ -57,13 +67,13 @@
         <tr>
           <th scope="row">Total</th>
           {% for account in table.accounts %}
-          <td><a href="/transactions?date={{ table.date }}&amp;account={{ account.name|urlencode }}">{{ account.total }}</a></td>
+          <td><a href="/transactions?date_type={{ date_type.as_str() }}&amp;date={{ table.date }}&amp;account={{ account.name|urlencode }}" data-placement="left" data-tooltip="{{ account.total.tooltip() }}">{{ account.total }}</a></td>
           {% endfor %}
         </tr>
         <tr>
           <th scope="row">Average</th>
           {% for account in table.accounts %}
-          <td>{{ account.average }}</td>
+          <td>{{ account.formatted_average() }}</td>
           {% endfor %}
         </tr>
       </tfoot>
@@ -76,6 +86,10 @@
   .overview-page {
     h1 {
       margin-bottom: 1em;
+    }
+
+    #date_type {
+      width: auto;
     }
 
     .monthly-scroll {

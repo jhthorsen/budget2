@@ -1,6 +1,33 @@
 use super::Pool;
 use chrono::{Months, NaiveDate};
 
+/// Which of the dates of a transaction to use.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DateType {
+    /// The date the transaction was processed, which every transaction has.
+    #[default]
+    Processed,
+    /// The date the transaction is billed. Transactions without one are left out.
+    Billed,
+}
+
+impl DateType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Processed => "processed",
+            Self::Billed => "billed",
+        }
+    }
+
+    /// Column in the `transactions t` table.
+    pub(super) fn column(self) -> &'static str {
+        match self {
+            Self::Processed => "t.processed_at",
+            Self::Billed => "t.billed_at",
+        }
+    }
+}
+
 /// Aggregated dashboard data for one user and one set of transaction filters.
 #[derive(Debug, Default)]
 pub struct Dashboard {
@@ -37,6 +64,8 @@ pub struct Transaction {
     pub id: i64,
     /// Date on which the transaction was processed.
     pub processed_at: String,
+    /// Date on which the transaction is billed, if known; only set by imports.
+    pub billed_at: Option<String>,
     /// Account the transaction belongs to.
     pub account_id: i64,
     /// Original transaction description.
@@ -66,7 +95,7 @@ impl Transaction {
         role: super::Role,
     ) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as::<_, Self>(
-            r#"select t.id, t.processed_at, t.account_id, t.description,
+            r#"select t.id, t.processed_at, t.billed_at, t.account_id, t.description,
               coalesce(nullif(a.friendly, ''), a.name) as account_name,
               coalesce(t.category_id, 0) as category_id,
               coalesce(c.name, 'Uncategorized') as category_name,
@@ -162,7 +191,9 @@ pub struct LinePoint {
 /// Optional criteria applied to dashboard totals, chart data, and table rows.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TransactionFilters<'a> {
-    /// Optional `processed_at` prefix, or an inclusive range such as `2026-01..2026-03`.
+    /// Date to filter, chart and order by.
+    pub date_type: DateType,
+    /// Optional prefix of the date, or an inclusive range such as `2026-01..2026-03`.
     pub date: Option<&'a str>,
     /// Optional case-insensitive substring matched against `description`.
     pub description: Option<&'a str>,
@@ -261,24 +292,19 @@ impl Dashboard {
         role: super::Role,
         filters: TransactionFilters<'_>,
     ) -> Result<Self, sqlx::Error> {
-        let (_, report_month) = report_months(pool, household_id, viewer_id, role).await?;
+        let date_column = filters.date_type.column();
+        let (_, report_month) =
+            report_months(pool, household_id, viewer_id, role, filters.date_type).await?;
 
         let (transaction_filter_accounts, transaction_filter_categories) =
             Self::transaction_filter_options(pool, household_id, viewer_id, role).await?;
-        let line_points = Self::daily_line_points(
-            pool,
-            household_id,
-            viewer_id,
-            role,
-            &report_month,
-            filters.date,
-            filters.account,
-        )
-        .await?;
+        let line_points =
+            Self::daily_line_points(pool, household_id, viewer_id, role, &report_month, filters)
+                .await?;
         let (date_prefix, date_start, date_end) = date_conditions(filters.date);
         let (income, expenses, transaction_count, uncategorized_count) =
             sqlx::query_as::<_, (f64, f64, i64, i64)>(
-            r#"select
+            &format!(r#"select
               coalesce(sum(case when t.type = 'income' then t.amount else 0.0 end), 0.0) as income,
               coalesce(sum(case when t.type = 'expense' then t.amount else 0.0 end), 0.0) as expenses,
               count(*) as transaction_count,
@@ -286,13 +312,14 @@ impl Dashboard {
             from transactions t join accounts a on a.id = t.account_id
             where a.household_id = ?
               and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))
-              and (? is null or t.processed_at like ? || '%')
-              and (? is null or t.processed_at >= ?)
-              and (? is null or t.processed_at < ?)
+              and {date_column} is not null
+              and (? is null or {date_column} like ? || '%')
+              and (? is null or {date_column} >= ?)
+              and (? is null or {date_column} < ?)
               and (? is null or instr(lower(t.description), lower(?)) > 0)
               and (? is null or coalesce(nullif(a.friendly, ''), a.name) = ?)
               and (? is null or (? = 0 and t.category_id is null) or t.category_id = ?)
-              and (? is null or t.amount >= ?)"#,
+              and (? is null or t.amount >= ?)"#),
         )
             .bind(household_id)
             .bind(role.as_str())
@@ -367,30 +394,30 @@ impl Dashboard {
         viewer_id: i64,
         role: super::Role,
         report_month: &str,
-        date_filter: Option<&str>,
-        account: Option<&str>,
+        filters: TransactionFilters<'_>,
     ) -> Result<Vec<LinePoint>, sqlx::Error> {
-        let (start, end) = chart_interval(report_month, date_filter);
-        if let Some(account) = account {
+        let (start, end) = chart_interval(report_month, filters.date);
+        let date_column = filters.date_type.column();
+        if let Some(account) = filters.account {
             sqlx::query_as::<_, LinePoint>(
-                r#"select t.processed_at as day, coalesce(c.name, 'Uncategorized') as series,
+                &format!(r#"select {date_column} as day, coalesce(c.name, 'Uncategorized') as series,
                 t.type as transaction_type, coalesce(group_concat(distinct nullif(trim(t.original_currency), '')), '') as original_currency,
                 sum(t.amount) as amount from transactions t left join categories c on c.id = t.category_id
                 join accounts a on a.id = t.account_id
                 where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))
                 and coalesce(nullif(a.friendly, ''), a.name) = ?
-                and t.processed_at >= ? and t.processed_at < ?
-                group by t.processed_at, t.category_id, t.type order by day, series, transaction_type"#,
+                and {date_column} >= ? and {date_column} < ?
+                group by {date_column}, t.category_id, t.type order by day, series, transaction_type"#),
             )
             .bind(household_id).bind(role.as_str()).bind(role.as_str()).bind(viewer_id).bind(role.as_str()).bind(viewer_id).bind(account).bind(&start).bind(&end)
             .fetch_all(pool).await
         } else {
             sqlx::query_as::<_, LinePoint>(
-                r#"select t.processed_at as day, coalesce(nullif(a.friendly, ''), a.name) as series,
+                &format!(r#"select {date_column} as day, coalesce(nullif(a.friendly, ''), a.name) as series,
                 t.type as transaction_type, coalesce(group_concat(distinct nullif(trim(t.original_currency), '')), '') as original_currency,
                 sum(t.amount) as amount from transactions t join accounts a on a.id = t.account_id
-                where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?)) and t.processed_at >= ? and t.processed_at < ?
-                group by t.processed_at, coalesce(nullif(a.friendly, ''), a.name), t.type order by day, series, transaction_type"#,
+                where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?)) and {date_column} >= ? and {date_column} < ?
+                group by {date_column}, coalesce(nullif(a.friendly, ''), a.name), t.type order by day, series, transaction_type"#),
             )
             .bind(household_id).bind(role.as_str()).bind(role.as_str()).bind(viewer_id).bind(role.as_str()).bind(viewer_id).bind(&start).bind(&end)
             .fetch_all(pool).await
@@ -407,10 +434,12 @@ impl Dashboard {
         limit: i64,
     ) -> Result<Transactions, sqlx::Error> {
         let (date_prefix, date_start, date_end) = date_conditions(filters.date);
-        let mut transactions = sqlx::query_as::<_, Transaction>(
+        let date_column = filters.date_type.column();
+        let mut transactions = sqlx::query_as::<_, Transaction>(&format!(
             r#"select
               t.id,
               t.processed_at,
+              t.billed_at,
               t.account_id,
               t.description,
               coalesce(nullif(a.friendly, ''), a.name) as account_name,
@@ -422,16 +451,17 @@ impl Dashboard {
             join accounts a on a.id = t.account_id
             left join categories c on c.id = t.category_id
             where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))
-              and (? is null or t.processed_at like ? || '%')
-              and (? is null or t.processed_at >= ?)
-              and (? is null or t.processed_at < ?)
+              and {date_column} is not null
+              and (? is null or {date_column} like ? || '%')
+              and (? is null or {date_column} >= ?)
+              and (? is null or {date_column} < ?)
               and (? is null or instr(lower(t.description), lower(?)) > 0)
               and (? is null or coalesce(nullif(a.friendly, ''), a.name) = ?)
               and (? is null or (? = 0 and t.category_id is null) or t.category_id = ?)
               and (? is null or t.amount >= ?)
-            order by t.processed_at desc, t.id desc
+            order by {date_column} desc, t.id desc
             limit ? offset ?"#,
-        )
+        ))
         .bind(household_id)
         .bind(role.as_str())
         .bind(role.as_str())
@@ -468,16 +498,18 @@ impl Dashboard {
     }
 }
 
-/// First and last month with transactions, or empty strings when there are none.
+/// First and last month with transactions by the given date, or empty strings when there are none.
 pub(super) async fn report_months(
     pool: &Pool,
     household_id: i64,
     viewer_id: i64,
     role: super::Role,
+    date_type: DateType,
 ) -> Result<(String, String), sqlx::Error> {
-    sqlx::query_as::<_, (String, String)>(
-        "select coalesce(min(substr(t.processed_at, 1, 7)), ''), coalesce(max(substr(t.processed_at, 1, 7)), '') from transactions t join accounts a on a.id = t.account_id where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))",
-    )
+    let date_column = date_type.column();
+    sqlx::query_as::<_, (String, String)>(&format!(
+        "select coalesce(min(substr({date_column}, 1, 7)), ''), coalesce(max(substr({date_column}, 1, 7)), '') from transactions t join accounts a on a.id = t.account_id where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))",
+    ))
     .bind(household_id).bind(role.as_str()).bind(role.as_str()).bind(viewer_id).bind(role.as_str()).bind(viewer_id)
     .fetch_one(pool)
     .await
@@ -538,7 +570,7 @@ mod tests {
             "insert into users (id, email, name, oauth_provider, oauth_id) values (1, 'one@example.com', 'One', 'test', 'one'), (2, 'two@example.com', 'Two', 'test', 'two'), (3, 'three@example.com', 'Three', 'test', 'three')",
             "insert into households (id, name) values (1, 'Family')",
             "insert into accounts (id, user_id, household_id, name) values (1, 1, 1, 'Checking')",
-            "insert into transactions (id, user_id, account_id, type, amount, original_amount, description, processed_at) values (1, 1, 1, 'expense', 10, 10, 'Owned', '2026-01-01'), (2, 2, 1, 'expense', 20, 20, 'Other', '2026-01-01')",
+            "insert into transactions (id, user_id, account_id, type, amount, original_amount, description, processed_at, billed_at) values (1, 1, 1, 'expense', 10, 10, 'Owned', '2026-01-01', '2026-02-10'), (2, 2, 1, 'expense', 20, 20, 'Other', '2026-01-01', null)",
         ] {
             sqlx::query(statement).execute(&pool).await.unwrap();
         }
@@ -551,6 +583,7 @@ mod tests {
             amount: 10.0,
             description: description.into(),
             processed_at: "2026-01-02".into(),
+            billed_at: None,
             account_name: String::new(),
             category_name: String::new(),
         };
@@ -565,6 +598,13 @@ mod tests {
                 .unwrap(),
             "Updated"
         );
+        // The billing date cannot be edited, so it has to survive.
+        let saved = Transaction::load_for_edit(&pool, 1, 1, 1, crate::Role::Member)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.processed_at, "2026-01-02");
+        assert_eq!(saved.billed_at.as_deref(), Some("2026-02-10"));
         assert!(
             transaction(2, "Denied")
                 .save(&pool, 1, 1, crate::Role::Assistant)
@@ -658,6 +698,81 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(report.transaction_count, 0, "{account}");
+        }
+    }
+
+    #[tokio::test]
+    async fn billing_date_leaves_out_transactions_without_one() {
+        let pool = crate::build_pool("sqlite::memory:", true).await.unwrap();
+        for statement in [
+            "insert into users (id, email, name, oauth_provider, oauth_id) values (1, 'bill@example.com', 'Bill', 'test', 'bill')",
+            "insert into households (id, name) values (1, 'Family')",
+            "insert into accounts (id, user_id, household_id, name) values (1, 1, 1, 'Card')",
+            "insert into transactions (user_id, account_id, type, amount, original_amount, description, processed_at, billed_at) values
+             (1, 1, 'expense', 1, 1, 'Late', '2025-12-03', '2026-02-10'),
+             (1, 1, 'expense', 2, 2, 'Early', '2025-12-04', '2026-01-10'),
+             (1, 1, 'expense', 4, 4, 'Unbilled', '2025-12-05', null)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+
+        let (processed, billed) = (DateType::Processed, DateType::Billed);
+        for account in [None, Some("Card")] {
+            for (date_type, date, descriptions, expenses, days) in [
+                (
+                    processed,
+                    None,
+                    vec!["Unbilled", "Early", "Late"],
+                    7.0,
+                    vec!["2025-12-03", "2025-12-04", "2025-12-05"],
+                ),
+                (
+                    billed,
+                    None,
+                    vec!["Late", "Early"],
+                    3.0,
+                    vec!["2026-01-10", "2026-02-10"],
+                ),
+                (
+                    billed,
+                    Some(".."),
+                    vec!["Late", "Early"],
+                    3.0,
+                    vec!["2026-01-10", "2026-02-10"],
+                ),
+                (
+                    billed,
+                    Some("2026-01"),
+                    vec!["Early"],
+                    2.0,
+                    vec!["2026-01-10"],
+                ),
+                (billed, Some("2025-12"), vec![], 0.0, vec![]),
+            ] {
+                let filters = TransactionFilters {
+                    account,
+                    date,
+                    date_type,
+                    ..Default::default()
+                };
+                let report = Dashboard::report(&pool, 1, 1, crate::Role::Manager, filters)
+                    .await
+                    .unwrap();
+                assert_eq!(report.expenses, expenses, "{filters:?}");
+                assert_eq!(report.transaction_count, descriptions.len() as i64);
+                let points: Vec<_> = report.line_points.iter().map(|p| p.day.as_str()).collect();
+                assert_eq!(points, days, "{filters:?}");
+                let page =
+                    Dashboard::transactions(&pool, 1, 1, crate::Role::Manager, filters, 0, 60)
+                        .await
+                        .unwrap();
+                let rows: Vec<_> = page
+                    .transactions
+                    .iter()
+                    .map(|t| t.description.as_str())
+                    .collect();
+                assert_eq!(rows, descriptions, "{filters:?}");
+            }
         }
     }
 

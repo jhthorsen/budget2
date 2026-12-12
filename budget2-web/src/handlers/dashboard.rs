@@ -46,6 +46,9 @@ pub struct DashboardQuery {
     /// A year, month (`YYYY-MM`) or day (`YYYY-MM-DD`), or a range of those such as `2026-01..2026-03`.
     #[serde(default)]
     pub(super) date: String,
+    /// Filters on the billing date when `billed`, otherwise on the transaction date.
+    #[serde(default)]
+    date_type: String,
     /// Case-insensitive substring to find in the transaction description.
     #[serde(default)]
     description: String,
@@ -64,6 +67,14 @@ pub struct DashboardQuery {
 }
 
 impl DashboardQuery {
+    fn date_type(&self) -> model::DateType {
+        if self.date_type == model::DateType::Billed.as_str() {
+            model::DateType::Billed
+        } else {
+            model::DateType::Processed
+        }
+    }
+
     /// True when filtering on anything but the date.
     pub(super) fn has_transaction_filters(&self) -> bool {
         [
@@ -79,6 +90,7 @@ impl DashboardQuery {
     fn filters(&self) -> model::TransactionFilters<'_> {
         model::TransactionFilters {
             date: (!self.date.trim().is_empty()).then_some(self.date.trim()),
+            date_type: self.date_type(),
             description: (!self.description.trim().is_empty()).then_some(self.description.trim()),
             account: (!self.account.trim().is_empty()).then_some(self.account.as_str()),
             category_id: self.category.parse().ok(),
@@ -146,6 +158,8 @@ impl From<TransactionForm> for model::Transaction {
             amount: form.amount,
             description: form.description,
             processed_at: form.processed_at,
+            // Only set by imports, so this is not saved.
+            billed_at: None,
             account_name: String::new(),
             category_name: String::new(),
         }
@@ -333,6 +347,7 @@ mod tests {
         for (url, expected) in [
             ("/dashboard", false),
             ("/dashboard?date=2026-01", false),
+            ("/dashboard?date=2026-01&date_type=billed", false),
             (
                 "/dashboard?date=2026&description=&account=&category=&amount=",
                 false,
@@ -373,6 +388,7 @@ mod tests {
             amount: 10.0,
             description: "Rent".into(),
             processed_at: "2026-01-02".into(),
+            billed_at: None,
             account_name: "Alex's Card".into(),
             category_name: "Uncategorized".into(),
         };
@@ -391,6 +407,52 @@ mod tests {
                 "{html}"
             );
             assert!(!html.contains("42"), "{html}");
+        }
+    }
+
+    #[test]
+    fn filters_on_the_transaction_date_unless_billed_is_requested() {
+        for (url, expected) in [
+            ("/transactions", model::DateType::Processed),
+            ("/transactions?date_type=", model::DateType::Processed),
+            (
+                "/transactions?date_type=processed",
+                model::DateType::Processed,
+            ),
+            ("/transactions?date_type=billed", model::DateType::Billed),
+        ] {
+            let query = Query::<DashboardQuery>::try_from_uri(&url.parse().unwrap()).unwrap();
+            assert_eq!(query.filters().date_type, expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn transactions_show_the_billing_date_if_any() {
+        for (billed_at, expected) in [(None, false), (Some("2026-02-10"), true)] {
+            let transaction = || model::Transaction {
+                id: 1,
+                account_id: 42,
+                category_id: 0,
+                transaction_type: "expense".into(),
+                amount: 10.0,
+                description: "Rent".into(),
+                processed_at: "2026-01-02".into(),
+                billed_at: billed_at.map(str::to_owned),
+                account_name: "Card".into(),
+                category_name: "Uncategorized".into(),
+            };
+            let rows = TransactionRowsTemplate {
+                transactions: vec![transaction()],
+                has_more_transactions: false,
+                next_transaction_offset: 60,
+            };
+            let saved = TransactionSavedTemplate {
+                transaction: transaction(),
+            };
+            for html in [rows.render().unwrap(), saved.render().unwrap()] {
+                assert_eq!(html.contains("Billed 2026-02-10"), expected, "{html}");
+                assert_eq!(html.contains("Billed"), expected, "{html}");
+            }
         }
     }
 

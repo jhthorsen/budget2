@@ -4,7 +4,7 @@ A personal-finance web app for tracking accounts, categories, transactions, and 
 
 ## Features
 
-- Overview of income and spending per account and month
+- Overview of income and spending per account and month, by billing date or transaction date
 - Transactions with filters, spending summaries and a stacked expense chart
 - Household accounts with manager, assistant, and member roles
 - CSV transaction imports with column mapping and reusable import rules

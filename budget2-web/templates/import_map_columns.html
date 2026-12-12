@@ -4,7 +4,7 @@
       <h2>Map CSV columns</h2>
     </header>
     <form id="import_form" action="/import/process" method="post" data-history="none"
-      on:load="let saved; try { saved = JSON.parse(localStorage.getItem('budget2.csv-mapping') || 'null') } catch {} const selects = [...el.querySelectorAll('select')]; if (saved && selects.every(select => saved[select.name] != null && [...select.options].some(option => option.value === saved[select.name]))) selects.forEach(select => select.value = saved[select.name])"
+      on:load="let saved; try { saved = JSON.parse(localStorage.getItem('budget2.csv-mapping') || 'null') } catch {} const selects = [...el.querySelectorAll('select')]; const known = selects.filter(select => saved?.[select.name] != null); if (known.every(select => [...select.options].some(option => option.value === saved[select.name]))) known.forEach(select => select.value = saved[select.name])"
       on:submit="try { localStorage.setItem('budget2.csv-mapping', JSON.stringify(Object.fromEntries([...el.querySelectorAll('select')].map(select => [select.name, select.value])))) } catch {}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="file_id" value="{{ file_id }}">
@@ -22,6 +22,13 @@
           </select>
         </label>
         {% endif %}
+        <label>Billing date column (optional)
+          <select name="billing_column">
+            <option value="">None</option>
+            {% for header in headers %}<option value="{{ header }}" {% if header.as_str()==billing_column.as_str()
+              %}selected{% endif %}>{{ header }}</option>{% endfor %}
+          </select>
+        </label>
         <label>Description
           <select name="description_column" required>
             {% for header in headers %}<option value="{{ header }}" {% if header.as_str()==description_column.as_str()
@@ -70,7 +77,7 @@
       <button type="submit" form="import_form">Import transactions</button>
       <button type="button" class="secondary" on:load on:click="el.closest('dialog').close()">Close</button>
     </footer>
-    <small>Import rules fill missing account and category values.</small>
+    <small>Import rules fill missing account and category values. Importing a file again updates the billing dates.</small>
   </article>
 </dialog>
 

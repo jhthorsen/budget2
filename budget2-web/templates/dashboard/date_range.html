@@ -1,4 +1,10 @@
 <div id="date_range" class="flex-wrap" role="group" aria-label="Filter by date range">
+  <label>Date
+    <select name="date_type" form="transaction-filters">
+      <option value="processed">Transaction date</option>
+      <option value="billed" {% if filters.date_type() == model::DateType::Billed %}selected{% endif %}>Billing date</option>
+    </select>
+  </label>
   <label>From
     <input id="date_from" type="date" min="1900-01-01" max="2999-12-31" value="{{ filters.date_from() }}">
   </label>
