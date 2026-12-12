@@ -197,7 +197,14 @@ pub fn suggest_columns(path: &Path) -> Result<ColumnSuggestions, String> {
 
     Ok(ColumnSuggestions {
         category_column: find(&["category", "kategori"]),
-        expense_column: find(&["expense", "debit", "kostnad", "withdrawal", "ut"]),
+        expense_column: find(&[
+            "expense",
+            "debit",
+            "kostnad",
+            "withdrawal",
+            "ut",
+            "ご利用金額",
+        ]),
         income_column: find(&["income", "credit", "deposit", "inn"]),
         account_column,
         date_column,

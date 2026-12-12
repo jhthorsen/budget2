@@ -11,7 +11,7 @@
 </tr>
 {% endfor %}
 {% if transactions.is_empty() || has_more_transactions == false %}
-<tr data-swap="append:#transactions_body" on:load="$('.transactions-loader', el => el.remove())">
+<tr data-swap="append:#transactions_body" on:load="$(document, '.transactions-loader', el => el.remove())">
   <td colspan="5" class="muted">No more transactions match these filters.</td>
 </tr>
 {% else %}
