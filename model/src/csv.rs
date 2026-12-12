@@ -120,15 +120,20 @@ pub fn suggest_columns(path: &Path) -> Result<ColumnSuggestions, String> {
             .cloned()
             .unwrap_or_default()
     };
-    let (date_column, description_column) = samples
-        .iter()
-        .find_map(|record| {
+    let billing_column = find(&["billing", "billed", "payment date", "支払日"]);
+    let is_billing =
+        |index: usize| !billing_column.is_empty() && headers.get(index) == Some(&billing_column);
+    let find_date = |skip_billing: bool| {
+        samples.iter().find_map(|record| {
             record.iter().enumerate().find_map(|(date_index, value)| {
+                if skip_billing && is_billing(date_index) {
+                    return None;
+                }
                 parse_date(value, None).ok()?;
                 let description_index = record
                     .iter()
                     .enumerate()
-                    .filter(|(index, _)| *index != date_index)
+                    .filter(|(index, _)| *index != date_index && !is_billing(*index))
                     .max_by_key(|(_, value)| value.chars().count())?
                     .0;
                 Some((
@@ -137,6 +142,10 @@ pub fn suggest_columns(path: &Path) -> Result<ColumnSuggestions, String> {
                 ))
             })
         })
+    };
+    // The billing date is only the transaction date when there is no other date.
+    let (date_column, description_column) = find_date(true)
+        .or_else(|| find_date(false))
         .unwrap_or_default();
     let date_formats = if date_column.is_empty() {
         Vec::new()
@@ -200,7 +209,7 @@ pub fn suggest_columns(path: &Path) -> Result<ColumnSuggestions, String> {
     };
 
     Ok(ColumnSuggestions {
-        billing_column: find(&["billing", "billed", "payment date", "支払日"]),
+        billing_column,
         category_column: find(&["category", "kategori"]),
         expense_column: find(&[
             "expense",
@@ -262,6 +271,7 @@ pub async fn import_csv_file(
         errors: Vec::new(),
     };
     let mut account_heading = None;
+    let mut claimed = Vec::new();
     for (index, record) in reader.records().enumerate() {
         let row_number = index + 2;
         let record = match record {
@@ -301,6 +311,7 @@ pub async fn import_csv_file(
             account_heading.as_deref(),
             &rules,
             multiplier,
+            &mut claimed,
         )
         .await
         {
@@ -331,6 +342,8 @@ enum ImportRow {
     Imported,
 }
 
+/// Imports the amounts of a row. `claimed` has the ids of the transactions that earlier rows in the
+/// file account for, so identical rows become separate transactions.
 async fn import_row(
     pool: &Pool,
     user: &User,
@@ -340,6 +353,7 @@ async fn import_row(
     account_heading: Option<&str>,
     rules: &[ImportRule],
     multiplier: f64,
+    claimed: &mut Vec<i64>,
 ) -> Result<ImportRow, String> {
     let date_format = mapping
         .date_format
@@ -415,10 +429,12 @@ async fn import_row(
             "income"
         };
         let amount = scaled_amount(original_amount, multiplier)?;
-        let inserted = sqlx::query(
+        let claimed_ids = serde_json::to_string(claimed).map_err(|err| err.to_string())?;
+        let inserted = sqlx::query_scalar::<_, i64>(
             "insert into transactions (user_id, imported_by_user_id, account_id, category_id, type, amount, original_amount, description, source, processed_at, billed_at)
              select ?, ?, ?, ?, ?, ?, ?, ?, 'csv', ?, ?
-             where not exists (select 1 from transactions where source = 'csv' and account_id = ? and processed_at = ? and type = ? and amount = ? and description = ?)",
+             where not exists (select 1 from transactions where source = 'csv' and account_id = ? and processed_at = ? and type = ? and amount = ? and description = ? and id not in (select value from json_each(?)))
+             returning id",
         )
         .bind(user.id)
         .bind(user.id)
@@ -435,62 +451,48 @@ async fn import_row(
         .bind(transaction_type)
         .bind(amount)
         .bind(description)
-        .execute(pool)
+        .bind(&claimed_ids)
+        .fetch_optional(pool)
         .await
-        .map_err(|err| err.to_string())?
-        .rows_affected()
-            > 0;
-        let outcome = if inserted {
+        .map_err(|err| err.to_string())?;
+        let outcome = if let Some(id) = inserted {
+            claimed.push(id);
             ImportRow::Imported
-        } else if update_billed_at(
-            pool,
-            billed_at.as_deref(),
-            account_id,
-            &date,
-            transaction_type,
-            amount,
-            description,
-        )
-        .await?
-        {
-            ImportRow::Updated
         } else {
-            ImportRow::Skipped
+            // Prefer the same billing date, so identical purchases billed apart keep their own.
+            let (id, stored_billed_at) = sqlx::query_as::<_, (i64, Option<String>)>(
+                "select id, billed_at from transactions
+                 where source = 'csv' and account_id = ? and processed_at = ? and type = ? and amount = ? and description = ? and id not in (select value from json_each(?))
+                 order by billed_at is ? desc, billed_at is null desc, id
+                 limit 1",
+            )
+            .bind(account_id)
+            .bind(&date)
+            .bind(transaction_type)
+            .bind(amount)
+            .bind(description)
+            .bind(&claimed_ids)
+            .bind(&billed_at)
+            .fetch_one(pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            claimed.push(id);
+            if billed_at.is_some() && billed_at != stored_billed_at {
+                sqlx::query("update transactions set billed_at = ? where id = ?")
+                    .bind(&billed_at)
+                    .bind(id)
+                    .execute(pool)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                ImportRow::Updated
+            } else {
+                // Without a billing date in the file, the stored one is kept.
+                ImportRow::Skipped
+            }
         };
         result = result.max(outcome);
     }
     Ok(result)
-}
-
-/// Sets the billing date of an already imported transaction, and returns true when it changed.
-/// Without a billing date, the stored one is kept.
-async fn update_billed_at(
-    pool: &Pool,
-    billed_at: Option<&str>,
-    account_id: i64,
-    processed_at: &str,
-    transaction_type: &str,
-    amount: f64,
-    description: &str,
-) -> Result<bool, String> {
-    let Some(billed_at) = billed_at else {
-        return Ok(false);
-    };
-    sqlx::query(
-        "update transactions set billed_at = ?
-         where source = 'csv' and account_id = ? and processed_at = ? and type = ? and amount = ? and description = ? and billed_at is not ?",
-    )
-    .bind(billed_at)
-    .bind(account_id)
-    .bind(processed_at)
-    .bind(transaction_type)
-    .bind(amount)
-    .bind(description)
-    .bind(billed_at)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected() > 0)
-    .map_err(|err| err.to_string())
 }
 
 /// Formats the non-empty cells of a row as `Column: value` for error messages.
@@ -913,15 +915,35 @@ mod tests {
         let record = StringRecord::from(vec!["2026-01-01", "Coffee", "10", "Checking"]);
 
         assert_eq!(
-            import_row(&pool, &user, 1, &record, &mapping, None, &[], 1.0)
-                .await
-                .unwrap(),
+            import_row(
+                &pool,
+                &user,
+                1,
+                &record,
+                &mapping,
+                None,
+                &[],
+                1.0,
+                &mut Vec::new()
+            )
+            .await
+            .unwrap(),
             ImportRow::Imported
         );
         assert_eq!(
-            import_row(&pool, &user, 1, &record, &mapping, None, &[], 1.0)
-                .await
-                .unwrap(),
+            import_row(
+                &pool,
+                &user,
+                1,
+                &record,
+                &mapping,
+                None,
+                &[],
+                1.0,
+                &mut Vec::new()
+            )
+            .await
+            .unwrap(),
             ImportRow::Skipped
         );
         assert_eq!(
@@ -1139,6 +1161,122 @@ mod tests {
                 .unwrap(),
             ["2026-01-10", "2026-01-10"]
         );
+    }
+
+    #[tokio::test]
+    async fn imports_identical_rows_once_per_row() {
+        let coffee = "2025-12-03,2026-01-10,Coffee,,10";
+        let later = "2025-12-03,2026-02-10,Coffee,,10";
+        let refund = "2025-12-03,2026-01-10,Coffee,,-10";
+        let twice = format!("{coffee}\n{coffee}");
+        let january = Some("2026-01-10".to_string());
+        let february = Some("2026-02-10".to_string());
+
+        // Each step is the billing column, the rows and the expected result.
+        for (name, steps, billed_at) in [
+            (
+                "identical",
+                vec![
+                    (Some("Billed"), twice.clone(), (0, 0, 2, 0)),
+                    (Some("Billed"), twice.clone(), (0, 2, 0, 0)),
+                    (Some("Billed"), coffee.to_string(), (0, 1, 0, 0)),
+                ],
+                vec![january.clone(), january.clone()],
+            ),
+            (
+                "one copy stored",
+                vec![
+                    (None, coffee.to_string(), (0, 0, 1, 0)),
+                    (Some("Billed"), twice.clone(), (1, 0, 1, 0)),
+                    (Some("Billed"), twice.clone(), (0, 2, 0, 0)),
+                ],
+                vec![january.clone(), january.clone()],
+            ),
+            (
+                "different billing dates",
+                vec![
+                    (Some("Billed"), format!("{coffee}\n{later}"), (0, 0, 2, 0)),
+                    (Some("Billed"), format!("{coffee}\n{later}"), (0, 2, 0, 0)),
+                    (Some("Billed"), format!("{later}\n{coffee}"), (0, 2, 0, 0)),
+                ],
+                vec![january.clone(), february],
+            ),
+            (
+                "charges and refunds",
+                vec![
+                    (
+                        Some("Billed"),
+                        format!("{twice}\n{refund}\n{refund}"),
+                        (0, 0, 4, 0),
+                    ),
+                    (
+                        Some("Billed"),
+                        format!("{twice}\n{refund}\n{refund}"),
+                        (0, 4, 0, 0),
+                    ),
+                ],
+                vec![january; 4],
+            ),
+        ] {
+            let pool = crate::build_pool("sqlite::memory:", true).await.unwrap();
+            for statement in [
+                "insert into users (id, email, name, oauth_provider, oauth_id) values (1, 'user@example.com', 'User', 'test', 'user')",
+                "insert into households (id, name) values (1, 'Home')",
+            ] {
+                sqlx::query(statement).execute(&pool).await.unwrap();
+            }
+            for (step, (column, rows, expected)) in steps.into_iter().enumerate() {
+                assert_eq!(
+                    import_billed(&pool, column, &rows).await,
+                    expected,
+                    "{name}, step {step}"
+                );
+            }
+            let stored = sqlx::query_scalar::<_, Option<String>>(
+                "select billed_at from transactions order by id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(stored, billed_at, "{name}");
+        }
+    }
+
+    #[test]
+    fn suggests_the_transaction_date_over_the_billing_date() {
+        for (headers, row, expected) in [
+            (
+                "お支払日,ご利用店名,ご利用日",
+                "2026年7月10日,Cafe,2026年5月6日",
+                "ご利用日",
+            ),
+            (
+                "Billing date,Description,Date",
+                "2026-07-10,Cafe,2026-05-06",
+                "Date",
+            ),
+            // The billing date is better than nothing.
+            (
+                "Payment date,Description,Out",
+                "2026-07-10,Coffee shop,10",
+                "Payment date",
+            ),
+        ] {
+            let path = std::env::temp_dir().join(format!(
+                "budget2-csv-suggest-date-test-{}.csv",
+                std::process::id()
+            ));
+            fs::write(&path, format!("{headers}\n{row}\n")).unwrap();
+            let suggestions = suggest_columns(&path);
+            fs::remove_file(&path).unwrap();
+            let suggestions = suggestions.unwrap();
+            assert_eq!(suggestions.date_column, expected, "{headers}");
+            assert!(
+                suggestions.description_column.starts_with("Description")
+                    || suggestions.description_column == "ご利用店名",
+                "{headers}"
+            );
+        }
     }
 
     #[test]
