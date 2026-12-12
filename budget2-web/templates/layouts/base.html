@@ -180,7 +180,8 @@
     <ul>
       {% block nav_items %}
       {% if user is defined %}
-      <li><a href="/">Dashboard</a></li>
+      <li><a href="/transactions" on:load
+          on:click="const date = new URLSearchParams(location.search).get('date'); el.href = '/transactions' + (date ? '?date=' + encodeURIComponent(date) : '')">Dashboard</a></li>
       <li>
         <details class="dropdown">
           <summary>{{ user.short_name() }}</summary>

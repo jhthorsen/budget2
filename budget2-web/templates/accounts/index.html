@@ -27,7 +27,7 @@
         <tbody>
           {% for account in accounts %}
           <tr>
-            <td class="narrow"><a href="/dashboard?account={{ account.id }}">{{ account.name }}</a></td>
+            <td class="narrow"><a href="/transactions?account={{ account.id }}">{{ account.name }}</a></td>
             <td class="narrow">{{ account.friendly }}</td>
             <td class="narrow">{% if account.owner_name.is_empty() %}{{ account.owner_email }}{% else %}{{
               account.owner_name }}{%

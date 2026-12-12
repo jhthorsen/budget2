@@ -1,0 +1,54 @@
+<script nonce="{{ ctx.nonce }}">
+  (() => {
+    const form = document.querySelector("[data-date-form]");
+    if (!form) return;
+
+    const dateText = form.elements.date;
+    const dateFrom = document.getElementById("date_from");
+    const dateTo = document.getElementById("date_to");
+    const pickedDates = () => `${dateFrom.value}..${dateTo.value}`;
+    let appliedDates = pickedDates();
+    let typingDate = false;
+
+    // Uses the shortest text for the picked dates: a year, month, day, or range.
+    function dateRangeText() {
+      const [from, to] = dateFrom.value && dateTo.value
+        ? [dateFrom.value, dateTo.value].sort()
+        : [dateFrom.value, dateTo.value];
+      if (!from && !to) return "";
+      if (from === to) return from;
+      const [year, month] = from.split("-");
+      if (from === `${year}-01-01` && to === `${year}-12-31`) return year;
+      const lastDay = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+      if (from === `${year}-${month}-01` && to === `${year}-${month}-${lastDay}`) return `${year}-${month}`;
+      return `${from}..${to}`;
+    }
+
+    function applyDates() {
+      if (pickedDates() === appliedDates || !dateFrom.checkValidity() || !dateTo.checkValidity()) return;
+      appliedDates = pickedDates();
+      dateText.value = dateRangeText();
+      form.requestSubmit();
+    }
+
+    for (const picker of [dateFrom, dateTo]) {
+      picker.addEventListener("pointerdown", () => typingDate = false);
+      picker.addEventListener("click", () => {
+        try {
+          picker.showPicker();
+        } catch {
+          // The browser's own calendar button still works.
+        }
+      });
+      // Submitting replaces the page, so wait for Enter or blur while a date is being typed.
+      picker.addEventListener("keydown", event => {
+        if (event.key === "Enter") applyDates();
+        else typingDate = true;
+      });
+      picker.addEventListener("change", () => {
+        if (!typingDate) applyDates();
+      });
+      picker.addEventListener("blur", applyDates);
+    }
+  })();
+</script>

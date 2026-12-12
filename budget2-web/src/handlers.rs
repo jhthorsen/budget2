@@ -6,12 +6,14 @@ mod home;
 mod household;
 mod import;
 mod import_rules;
+mod overview;
 
 #[rustfmt::skip]
 pub fn routes(state: super::AppState) -> axum::Router {
     axum::Router::new()
     .route("/", axum::routing::get(home::get))
-    .route("/dashboard", axum::routing::get(dashboard::get))
+    .route("/dashboard", axum::routing::get(overview::get))
+    .route("/transactions", axum::routing::get(dashboard::get))
     .route("/dashboard/transactions", axum::routing::get(dashboard::transactions))
     .route("/dashboard/transactions/:id", axum::routing::get(dashboard::edit_transaction).post(dashboard::save_transaction))
     .route("/import", axum::routing::get(import::upload_form))

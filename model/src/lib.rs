@@ -3,6 +3,7 @@ mod categories;
 pub mod csv;
 mod households;
 mod import_rules;
+mod monthly;
 mod transactions;
 mod user;
 
@@ -11,6 +12,7 @@ pub use categories::*;
 pub use csv::{ColumnMapping, ColumnSuggestions, DateFormatOption, ImportResult};
 pub use households::*;
 pub use import_rules::*;
+pub use monthly::*;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 pub use transactions::*;

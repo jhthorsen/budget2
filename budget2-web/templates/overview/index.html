@@ -1,0 +1,155 @@
+{% extends "layouts/base.html" %}
+
+{% block title %}{% if is_income %}Income{% else %}Spending{% endif %} by account{% endblock %}
+
+{% block content %}
+<article class="overview-page">
+  <h1 id="monthly_title">{% if is_income %}Income{% else %}Spending{% endif %} by account</h1>
+
+  {% if !months.is_empty() %}
+  <form id="month_filter" action="/dashboard" method="get">
+    {% if is_income %}<input type="hidden" name="type" value="income">{% endif %}
+    <input type="hidden" name="date" value="{{ month_from }}..{{ month_to }}">
+    <div id="date_range" class="flex-wrap" role="group" aria-label="Filter by months">
+      <label>From
+        <select id="month_from">
+          {% for month in months.iter().rev() %}
+          <option{% if *month == month_from %} selected{% endif %}>{{ month }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>To
+        <select id="month_to">
+          {% for month in months.iter().rev() %}
+          <option{% if *month == month_to %} selected{% endif %}>{{ month }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    {% include "dashboard/date_range_style.html" %}
+  </form>
+  {% endif %}
+
+  {% if table.accounts.is_empty() %}
+  <p class="muted">No {% if is_income %}income{% else %}spending{% endif %} in this period.</p>
+  {% else %}
+  <div class="monthly-scroll" role="region" aria-labelledby="monthly_title" tabindex="0">
+    <table class="striped">
+      <thead>
+        <tr>
+          <th scope="col">Month</th>
+          {% for account in table.accounts %}
+          <th scope="col"><a href="/transactions?date={{ table.date }}&amp;account={{ account.id }}">{{ account.name }}</a></th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for month in table.months %}
+        <tr>
+          <th scope="row"><a href="/transactions?date={{ month.date }}">{{ month.label }}</a></th>
+          {% for amount in month.amounts %}
+          <td><a href="/transactions?date={{ month.date }}&amp;account={{ table.accounts[loop.index0].id }}" {% if amount.is_zero() %} class="muted" {% endif %}>{{ amount }}</a></td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th scope="row">Total</th>
+          {% for account in table.accounts %}
+          <td><a href="/transactions?date={{ table.date }}&amp;account={{ account.id }}">{{ account.total }}</a></td>
+          {% endfor %}
+        </tr>
+        <tr>
+          <th scope="row">Average</th>
+          {% for account in table.accounts %}
+          <td>{{ account.average }}</td>
+          {% endfor %}
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  {% endif %}
+</article>
+
+<style>
+  .overview-page {
+    h1 {
+      margin-bottom: 1em;
+    }
+
+    .monthly-scroll {
+      max-height: 80vh;
+      max-height: 80dvh;
+      overflow: auto;
+      margin-bottom: var(--pico-spacing);
+    }
+
+    table {
+      /* Collapsed borders do not follow sticky cells. */
+      border-collapse: separate;
+      border-spacing: 0;
+      margin: 0;
+    }
+
+    th,
+    td {
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    tbody a:not(:hover, :focus),
+    tfoot a:not(:hover, :focus) {
+      text-decoration: none;
+    }
+
+    thead th,
+    th:first-child {
+      position: sticky;
+      z-index: 1;
+      background-color: var(--pico-background-color);
+    }
+
+    thead th {
+      top: 0;
+    }
+
+    th:first-child {
+      left: 0;
+      text-align: left;
+    }
+
+    /* The stripe color is transparent, so paint it on top of a solid background. */
+    table.striped tbody tr:nth-child(odd) th {
+      background-color: var(--pico-background-color);
+      background-image: linear-gradient(var(--pico-table-row-stripped-background-color) 0 100%);
+    }
+
+    thead th:first-child {
+      z-index: 2;
+    }
+
+    tfoot :is(th, td) {
+      font-weight: bold;
+    }
+  }
+</style>
+{% endblock %}
+
+{% block extra_scripts %}
+<script nonce="{{ ctx.nonce }}">
+  (() => {
+    const form = document.getElementById("month_filter");
+    if (!form) return;
+
+    const selects = [...form.querySelectorAll("select")];
+    for (const select of selects) {
+      select.addEventListener("change", () => {
+        const [from, to] = selects.map(select => select.value).sort();
+        form.elements.date.value = from === to ? from : `${from}..${to}`;
+        form.requestSubmit();
+      });
+    }
+  })();
+</script>
+{% endblock %}

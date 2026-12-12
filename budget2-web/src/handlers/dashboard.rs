@@ -41,7 +41,7 @@ fn chart_series(points: Vec<model::LinePoint>) -> Vec<ChartSeries> {
 pub struct DashboardQuery {
     /// A year, month (`YYYY-MM`) or day (`YYYY-MM-DD`), or a range of those such as `2026-01..2026-03`.
     #[serde(default)]
-    date: String,
+    pub(super) date: String,
     /// Case-insensitive substring to find in the transaction description.
     #[serde(default)]
     description: String,
@@ -60,6 +60,18 @@ pub struct DashboardQuery {
 }
 
 impl DashboardQuery {
+    /// True when filtering on anything but the date.
+    pub(super) fn has_transaction_filters(&self) -> bool {
+        [
+            &self.description,
+            &self.account,
+            &self.category,
+            &self.amount,
+        ]
+        .iter()
+        .any(|value| !value.trim().is_empty())
+    }
+
     fn filters(&self) -> model::TransactionFilters<'_> {
         model::TransactionFilters {
             date: (!self.date.trim().is_empty()).then_some(self.date.trim()),
@@ -246,7 +258,7 @@ pub async fn edit_transaction(
     )
     .await?
     else {
-        return Ok(axum::response::Redirect::to("/dashboard").into_response());
+        return Ok(axum::response::Redirect::to("/transactions").into_response());
     };
     Ok(Html(
         TransactionFormTemplate {
@@ -292,6 +304,25 @@ pub async fn save_transaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_filters_other_than_the_date() {
+        for (url, expected) in [
+            ("/dashboard", false),
+            ("/dashboard?date=2026-01", false),
+            (
+                "/dashboard?date=2026&description=&account=&category=&amount=",
+                false,
+            ),
+            ("/dashboard?account=3", true),
+            ("/dashboard?category=0", true),
+            ("/dashboard?description=rent", true),
+            ("/dashboard?date=2026&amount=10", true),
+        ] {
+            let query = Query::<DashboardQuery>::try_from_uri(&url.parse().unwrap()).unwrap();
+            assert_eq!(query.has_transaction_filters(), expected, "{url}");
+        }
+    }
 
     #[test]
     fn date_pickers_show_the_inclusive_range() {

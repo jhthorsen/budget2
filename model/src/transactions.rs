@@ -178,9 +178,9 @@ pub struct TransactionFilters<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateFilter {
     /// First matching day.
-    start: Option<NaiveDate>,
+    pub(super) start: Option<NaiveDate>,
     /// Day after the last matching day.
-    end: Option<NaiveDate>,
+    pub(super) end: Option<NaiveDate>,
 }
 
 impl DateFilter {
@@ -221,7 +221,7 @@ impl DateFilter {
 }
 
 /// Returns the first day of a year, month, or day, and the day after its last.
-fn date_period(text: &str) -> Option<(NaiveDate, NaiveDate)> {
+pub(super) fn date_period(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     let (date, months) = match text.len() {
         4 => (format!("{text}-01-01"), 12),
         7 => (format!("{text}-01"), 1),
@@ -261,7 +261,7 @@ impl Dashboard {
         role: super::Role,
         filters: TransactionFilters<'_>,
     ) -> Result<Self, sqlx::Error> {
-        let report_month = latest_report_month(pool, household_id, viewer_id, role).await?;
+        let (_, report_month) = report_months(pool, household_id, viewer_id, role).await?;
 
         let (transaction_filter_accounts, transaction_filter_categories) =
             Self::transaction_filter_options(pool, household_id, viewer_id, role).await?;
@@ -331,7 +331,7 @@ impl Dashboard {
         })
     }
 
-    async fn transaction_filter_options(
+    pub(super) async fn transaction_filter_options(
         pool: &Pool,
         household_id: i64,
         viewer_id: i64,
@@ -472,19 +472,19 @@ impl Dashboard {
     }
 }
 
-async fn latest_report_month(
+/// First and last month with transactions, or empty strings when there are none.
+pub(super) async fn report_months(
     pool: &Pool,
     household_id: i64,
     viewer_id: i64,
     role: super::Role,
-) -> Result<String, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, Option<String>>(
-        "select max(substr(t.processed_at, 1, 7)) from transactions t join accounts a on a.id = t.account_id where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))",
+) -> Result<(String, String), sqlx::Error> {
+    sqlx::query_as::<_, (String, String)>(
+        "select coalesce(min(substr(t.processed_at, 1, 7)), ''), coalesce(max(substr(t.processed_at, 1, 7)), '') from transactions t join accounts a on a.id = t.account_id where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))",
     )
     .bind(household_id).bind(role.as_str()).bind(role.as_str()).bind(viewer_id).bind(role.as_str()).bind(viewer_id)
     .fetch_one(pool)
-    .await?
-    .unwrap_or_default())
+    .await
 }
 
 fn chart_interval(report_month: &str, date_filter: Option<&str>) -> (String, String) {
@@ -519,7 +519,7 @@ fn chart_interval(report_month: &str, date_filter: Option<&str>) -> (String, Str
     (String::new(), String::new())
 }
 
-fn format_amount(amount: f64) -> String {
+pub(super) fn format_amount(amount: f64) -> String {
     let amount = format!("{:.0}", amount.abs());
     let mut formatted = String::with_capacity(amount.len() + amount.len() / 3);
     for (index, character) in amount.chars().rev().enumerate() {

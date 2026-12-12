@@ -1,27 +1,38 @@
 {% extends "layouts/base.html" %}
 
-{% block title %}Dashboard{% endblock %}
+{% block title %}Transactions{% endblock %}
 
 {% block content %}
 <article class="dashboard-page">
   <section class="dashboard-stats grid" aria-label="Monthly summary">
     <article>
-      <small class="muted" tabindex="0" data-tooltip="Total income matching the current filters">Income</small>
-      <strong class="stat-value income">{{ formatted_income }}</strong>
+      <a href="/dashboard?type=income&amp;date={{ filters.date|urlencode }}" data-placement="bottom"
+        data-tooltip="Total income matching the current filters. Click to see it per month and account">
+        <small class="muted">Income</small>
+        <strong class="stat-value income">{{ formatted_income }}</strong>
+      </a>
     </article>
     <article>
-      <small class="muted" tabindex="0" data-tooltip="Total expenses matching the current filters">Spent</small>
-      <strong class="stat-value expense">{{ formatted_expenses }}</strong>
+      <a href="/dashboard?date={{ filters.date|urlencode }}" data-placement="bottom"
+        data-tooltip="Total expenses matching the current filters. Click to see them per month and account">
+        <small class="muted">Spent</small>
+        <strong class="stat-value expense">{{ formatted_expenses }}</strong>
+      </a>
     </article>
     <article>
-      <small class="muted" tabindex="0" data-tooltip="Number of transactions matching the current filters">Filtered
-        transactions</small>
-      <strong class="stat-value">{{ transaction_count }}</strong>
+      <a href="/transactions" data-placement="bottom"
+        data-tooltip="Number of transactions matching the current filters. Click to clear all filters">
+        <small class="muted">Filtered transactions</small>
+        <strong class="stat-value">{{ transaction_count }}</strong>
+      </a>
     </article>
     <article>
-      <small class="muted" tabindex="0" data-tooltip="Filtered transactions without a category">Uncategorized
-        items</small>
-      <strong class="stat-value">{{ uncategorized_count }}</strong>
+      <a href="/transactions?category=0" data-placement="bottom"
+        data-tooltip="Filtered transactions without a category. Click to only show these" on:load
+        on:click="const u = new URL('/transactions', location); u.search = location.search; u.searchParams.set('category', '0'); el.href = u.pathname + u.search">
+        <small class="muted">Uncategorized items</small>
+        <strong class="stat-value">{{ uncategorized_count }}</strong>
+      </a>
     </article>
   </section>
 
@@ -29,14 +40,7 @@
     <h1 id="chart-title">{% if filters.account_id() == -1 %}Daily income and expenses by account{% else %}Daily income
       and expenses by category in {% for account in transaction_filter_accounts %}{% if account.id ==
       filters.account_id() %}{{ account.name }}{% endif %}{% endfor %}{% endif %}</h1>
-    <div id="date_range" class="flex-wrap" role="group" aria-label="Filter by date range">
-      <label>From
-        <input id="date_from" type="date" min="1900-01-01" max="2999-12-31" value="{{ filters.date_from() }}">
-      </label>
-      <label>To
-        <input id="date_to" type="date" min="1900-01-01" max="2999-12-31" value="{{ filters.date_to() }}">
-      </label>
-    </div>
+    {% include "dashboard/date_range.html" %}
     <svg class="transactions-chart" width="100%" height="300" data-plot-left="90" data-plot-right="620" role="img"
       aria-labelledby="chart-title">
     </svg>
@@ -53,7 +57,7 @@
   </section>
 
   <section aria-label="Transactions">
-    <form id="transaction-filters" action="/dashboard" method="get">
+    <form id="transaction-filters" data-date-form action="/transactions" method="get">
       <figure>
         <table>
           <thead>
@@ -65,7 +69,7 @@
               <th class="text-right nowrap">Amount</th>
             </tr>
             <tr class="transaction-filters">
-              <th>
+              <th style="min-width:8em">
                 <label data-tooltip="Filter by 2026-03, 2026-03-10 or 2026-01..2026-03">
                   <span class="visually-hidden">Filter by date</span>
                   <input name="date" type="search" value="{{ filters.date }}" aria-label="Filter by month, date or date range">
@@ -140,31 +144,35 @@
       font-size: 0.85rem;
     }
 
+    .dashboard-stats article {
+      padding: 0;
+
+      a {
+        display: block;
+        height: 100%;
+        padding: var(--pico-block-spacing-vertical) var(--pico-block-spacing-horizontal);
+        border-radius: var(--pico-border-radius);
+        color: inherit;
+        text-decoration: none;
+        transition: background-color 0.25s ease-in-out;
+
+        &:hover,
+        &:focus-visible {
+          background-color: var(--pico-dropdown-hover-background-color);
+        }
+
+        /* Keeps the long tooltip within the box. */
+        &::before {
+          width: max-content;
+          max-width: 100%;
+          white-space: normal;
+        }
+      }
+    }
+
     .stat-value {
       display: block;
       font-size: clamp(1.75rem, 4vw, 2.35rem);
-    }
-
-    /* Wide enough for 2026-01-15..2026-03-10 */
-    input[name="date"] {
-      min-width: 16rem;
-    }
-
-    #date_range {
-      width: auto;
-      box-shadow: none;
-
-      label {
-        display: flex;
-        flex: 0 1 auto;
-        align-items: center;
-        gap: 0.5rem;
-      }
-
-      input {
-        width: auto;
-        margin: 0;
-      }
     }
 
     .transactions-chart {
@@ -241,67 +249,15 @@
 {% endblock %}
 
 {% block extra_scripts %}
+{% include "dashboard/date_range_script.html" %}
 <script nonce="{{ ctx.nonce }}">
   (() => {
     const form = document.querySelector("#transaction-filters");
     if (!form) return;
 
-    let submitTimer;
+    // "change" fires when a text field is blurred or enter is pressed, but not while typing.
     for (const filter of form.querySelectorAll("input, select")) {
       filter.addEventListener("change", () => form.requestSubmit());
-      filter.addEventListener("input", () => {
-        clearTimeout(submitTimer);
-        submitTimer = setTimeout(() => form.requestSubmit(), 350);
-      });
-    }
-
-    const dateText = form.elements.date;
-    const dateFrom = document.getElementById("date_from");
-    const dateTo = document.getElementById("date_to");
-    const pickedDates = () => `${dateFrom.value}..${dateTo.value}`;
-    let appliedDates = pickedDates();
-    let typingDate = false;
-
-    // Uses the shortest text for the picked dates: a year, month, day, or range.
-    function dateRangeText() {
-      const [from, to] = dateFrom.value && dateTo.value
-        ? [dateFrom.value, dateTo.value].sort()
-        : [dateFrom.value, dateTo.value];
-      if (!from && !to) return "";
-      if (from === to) return from;
-      const [year, month] = from.split("-");
-      if (from === `${year}-01-01` && to === `${year}-12-31`) return year;
-      const lastDay = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
-      if (from === `${year}-${month}-01` && to === `${year}-${month}-${lastDay}`) return `${year}-${month}`;
-      return `${from}..${to}`;
-    }
-
-    function applyDates() {
-      if (pickedDates() === appliedDates || !dateFrom.checkValidity() || !dateTo.checkValidity()) return;
-      appliedDates = pickedDates();
-      clearTimeout(submitTimer);
-      dateText.value = dateRangeText();
-      form.requestSubmit();
-    }
-
-    for (const picker of [dateFrom, dateTo]) {
-      picker.addEventListener("pointerdown", () => typingDate = false);
-      picker.addEventListener("click", () => {
-        try {
-          picker.showPicker();
-        } catch {
-          // The browser's own calendar button still works.
-        }
-      });
-      // Submitting replaces the page, so wait for Enter or blur while a date is being typed.
-      picker.addEventListener("keydown", event => {
-        if (event.key === "Enter") applyDates();
-        else typingDate = true;
-      });
-      picker.addEventListener("change", () => {
-        if (!typingDate) applyDates();
-      });
-      picker.addEventListener("blur", applyDates);
     }
 
     const chart = document.querySelector(".transactions-chart");

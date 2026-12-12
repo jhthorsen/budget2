@@ -1,0 +1,10 @@
+<div id="date_range" class="flex-wrap" role="group" aria-label="Filter by date range">
+  <label>From
+    <input id="date_from" type="date" min="1900-01-01" max="2999-12-31" value="{{ filters.date_from() }}">
+  </label>
+  <label>To
+    <input id="date_to" type="date" min="1900-01-01" max="2999-12-31" value="{{ filters.date_to() }}">
+  </label>
+</div>
+
+{% include "dashboard/date_range_style.html" %}
