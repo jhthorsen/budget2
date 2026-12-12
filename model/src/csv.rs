@@ -588,9 +588,52 @@ fn csv_text(bytes: Vec<u8>) -> Result<String, String> {
     Ok(text)
 }
 
+/// Rewrites East Asian date notations (such as `２０２６年１月１３日（火）` or
+/// `令和8年1月13日`) into a plain `2026-1-13` form understood by
+/// [`normalize_date`].
+fn clean_date_value(value: &str) -> String {
+    let value: String = value
+        .chars()
+        .map(|character| match character {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(character as u32 - 0xFEE0).unwrap(),
+            '\u{3000}' => ' ',
+            _ => character,
+        })
+        .collect();
+    let value = value.split('(').next().unwrap_or_default().trim();
+
+    let mut value = value.to_string();
+    for (era, offset) in [("令和", 2018), ("平成", 1988), ("昭和", 1925)] {
+        let Some(rest) = value.strip_prefix(era) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        if let Some((year, rest)) = rest.split_once('年') {
+            let year = year.trim();
+            let year = if year == "元" {
+                Some(1)
+            } else {
+                year.parse::<i32>().ok()
+            };
+            if let Some(year) = year.filter(|year| *year > 0) {
+                value = format!("{}年{rest}", year + offset);
+            }
+        }
+        break;
+    }
+
+    let value: String = value
+        .replace(['年', '月', '년', '월'], "-")
+        .replace(['日', '일'], "")
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    value.trim_end_matches(['-', '.', '/']).to_string()
+}
+
 fn normalize_date(value: &str, format: Option<&str>) -> Result<String, String> {
-    let value = value.trim().replace(['年', '月'], "-").replace('日', "");
-    let value = value.trim();
+    let value = clean_date_value(value);
+    let value = value.as_str();
     let parts: Vec<_> = value
         .split(|character: char| matches!(character, '.' | '/' | '-'))
         .collect();
@@ -670,6 +713,41 @@ mod tests {
             "2026-01-02"
         );
         assert!(normalize_date("not-a-date", None).is_err());
+    }
+
+    #[test]
+    fn normalizes_japanese_dates() {
+        for value in [
+            "2026年1月13日",
+            "2026年01月13日",
+            "2026年 1月 13日",
+            "2026 年 1 月 13 日",
+            "２０２６年１月１３日",
+            "2026年1月13日(火)",
+            "2026年1月13日（火）",
+            "2026/01/13(火)",
+            "2026/01/13 (Tue)",
+            "２０２６／０１／１３",
+            "令和8年1月13日",
+            "令和８年１月１３日（火）",
+            "2026년 1월 13일",
+        ] {
+            assert_eq!(
+                normalize_date(value, None).unwrap(),
+                "2026-01-13",
+                "{value}"
+            );
+        }
+        assert_eq!(
+            normalize_date("令和元年5月1日", None).unwrap(),
+            "2019-05-01"
+        );
+        assert_eq!(
+            normalize_date("平成31年4月30日", None).unwrap(),
+            "2019-04-30"
+        );
+        assert!(normalize_date("令和年1月13日", None).is_err());
+        assert!(normalize_date("2026年13月40日", None).is_err());
     }
 
     #[test]
