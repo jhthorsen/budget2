@@ -6,37 +6,38 @@
 <article class="overview-page">
   <h1 id="monthly_title">{{ self.title() }}</h1>
 
-  <div id="date_type" role="group" aria-label="Date to sum by">
-    {% for option in [model::DateType::Billed, model::DateType::Processed] %}
-    <a href="/dashboard?date_type={{ option.as_str() }}{% if is_income %}&amp;type=income{% endif %}{% if !date.is_empty() %}&amp;date={{ date|urlencode }}{% endif %}"
-      role="button" {% if *option == date_type %}aria-current="true"{% else %}class="outline"{% endif %}>{{ self.title_for(option) }}</a>
-    {% endfor %}
-  </div>
-
-  {% if !months.is_empty() %}
-  <form id="month_filter" action="/dashboard" method="get">
-    <input type="hidden" name="date_type" value="{{ date_type.as_str() }}">
-    {% if is_income %}<input type="hidden" name="type" value="income">{% endif %}
-    <input type="hidden" name="date" value="{{ month_from }}..{{ month_to }}">
-    <div id="date_range" class="flex-wrap" role="group" aria-label="Filter by months">
-      <label>From
-        <select id="month_from">
-          {% for month in months.iter().rev() %}
-          <option{% if *month == month_from %} selected{% endif %}>{{ month }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>To
-        <select id="month_to">
-          {% for month in months.iter().rev() %}
-          <option{% if *month == month_to %} selected{% endif %}>{{ month }}</option>
-          {% endfor %}
-        </select>
-      </label>
+  <div class="overview-controls flex-wrap">
+    <div id="date_type" role="group" aria-label="Date to sum by">
+      {% for option in [model::DateType::Billed, model::DateType::Processed] %}
+      <a href="/dashboard?date_type={{ option.as_str() }}{% if is_income %}&amp;type=income{% endif %}{% if !date.is_empty() %}&amp;date={{ date|urlencode }}{% endif %}"
+        role="button" {% if *option == date_type %}aria-current="true"{% else %}class="outline"{% endif %}>{{ self.title_for(option) }}</a>
+      {% endfor %}
     </div>
-    {% include "dashboard/date_range_style.html" %}
-  </form>
-  {% endif %}
+    {% if !months.is_empty() %}
+    <form id="month_filter" action="/dashboard" method="get">
+      <input type="hidden" name="date_type" value="{{ date_type.as_str() }}">
+      {% if is_income %}<input type="hidden" name="type" value="income">{% endif %}
+      <input type="hidden" name="date" value="{{ month_from }}..{{ month_to }}">
+      <div id="date_range" class="flex-wrap" role="group" aria-label="Filter by months">
+        <label>From
+          <select id="month_from">
+            {% for month in months.iter().rev() %}
+            <option{% if *month == month_from %} selected{% endif %}>{{ month }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>To
+          <select id="month_to">
+            {% for month in months.iter().rev() %}
+            <option{% if *month == month_to %} selected{% endif %}>{{ month }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      {% include "dashboard/date_range_style.html" %}
+    </form>
+    {% endif %}
+  </div>
 
   {% if months.is_empty() && date_type == model::DateType::Billed %}
   <p class="muted">No transactions have a billing date. Select a billing date column when importing to see them here.</p>
@@ -88,8 +89,25 @@
       margin-bottom: 1em;
     }
 
-    #date_type {
+    .overview-controls {
+      align-items: center;
+      justify-content: flex-start;
+      margin-bottom: var(--pico-spacing);
+    }
+
+    #date_type,
+    #date_range {
       width: auto;
+      margin-bottom: 0;
+    }
+
+    /* Keeps the date picker to the right, also when it wraps. */
+    #month_filter {
+      margin: 0 0 0 auto;
+    }
+
+    #date_range {
+      justify-content: flex-end;
     }
 
     .monthly-scroll {

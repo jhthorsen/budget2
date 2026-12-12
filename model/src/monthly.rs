@@ -22,7 +22,7 @@ impl TransactionType {
 /// Income or expenses per account and month, for the accounts that have any.
 #[derive(Debug, Default)]
 pub struct MonthlyTable {
-    /// Columns, ordered by the highest total.
+    /// Columns, ordered by name.
     pub accounts: Vec<MonthlyAccount>,
     /// Rows, newest first.
     pub months: Vec<MonthlyRow>,
@@ -179,7 +179,7 @@ impl MonthlyTable {
                 Some((account, amounts, total))
             })
             .collect();
-        columns.sort_by(|left, right| right.2.amount.total_cmp(&left.2.amount));
+        columns.sort_by_cached_key(|(account, _, _)| name_sort_key(account));
 
         let mut months = Vec::new();
         let mut from = start;
@@ -215,6 +215,19 @@ impl MonthlyTable {
             date: date_text(start, end),
         }
     }
+}
+
+/// Ignores case and character width, so `ＡＢＣ` is ordered as `abc`. Kana comes after latin letters,
+/// and then kanji in Unicode order, since the reading is unknown.
+fn name_sort_key(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '\u{3000}' => ' ',
+            '！'..='～' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect::<String>()
+        .to_lowercase()
 }
 
 /// Returns the first day and the day after the last, limited to months with transactions.
@@ -264,6 +277,38 @@ mod tests {
                 .unwrap();
         }
         pool
+    }
+
+    #[test]
+    fn orders_account_columns_by_name() {
+        let names = ["兼松", "ＴＨＯＲ", "visa", "ゴ", "Amex", "DNB"];
+        // The sums are highest first, to not depend on the amounts.
+        let sums = names
+            .iter()
+            .zip((1..=6).rev())
+            .map(|(name, amount)| (name.to_string(), "2026-01".into(), f64::from(amount), 1))
+            .collect();
+        let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
+        let table = MonthlyTable::build(names.map(str::to_owned).into(), sums, start, end);
+
+        let columns: Vec<_> = table
+            .accounts
+            .iter()
+            .zip(&table.months[0].amounts)
+            .map(|(account, sum)| (account.name.as_str(), sum.amount))
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                ("Amex", 2.0),
+                ("DNB", 1.0),
+                ("ＴＨＯＲ", 5.0),
+                ("visa", 4.0),
+                ("ゴ", 3.0),
+                ("兼松", 6.0),
+            ]
+        );
     }
 
     const TRANSACTIONS: &str = "
