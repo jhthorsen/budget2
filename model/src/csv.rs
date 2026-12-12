@@ -274,6 +274,9 @@ pub async fn import_csv_file(
                 continue;
             }
         }
+        if is_ignorable_row(&record, &headers, &mapping) {
+            continue;
+        }
         result.total_rows += 1;
 
         match import_row(
@@ -292,12 +295,12 @@ pub async fn import_csv_file(
             Ok(ImportRow::Skipped) => result.skipped += 1,
             Ok(ImportRow::NoAmount) => result.errors.push(ImportError {
                 row_number,
-                row_data: format!("{record:?}"),
+                row_data: describe_row(&record, &headers),
                 error: "No valid amount found".to_string(),
             }),
             Err(error) => result.errors.push(ImportError {
                 row_number,
-                row_data: format!("{record:?}"),
+                row_data: describe_row(&record, &headers),
                 error,
             }),
         }
@@ -426,6 +429,46 @@ async fn import_row(
         };
     }
     Ok(result)
+}
+
+/// Formats the non-empty cells of a row as `Column: value` for error messages.
+fn describe_row(record: &StringRecord, headers: &StringRecord) -> String {
+    record
+        .iter()
+        .enumerate()
+        .filter_map(|(index, value)| {
+            let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+            if value.is_empty() {
+                return None;
+            }
+            match headers.get(index).map(str::trim) {
+                Some(header) if !header.is_empty() => Some(format!("{header}: {value}")),
+                _ => Some(value),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Empty rows, repeated header rows and account headings carry no transaction,
+/// so they should not be reported as invalid.
+fn is_ignorable_row(
+    record: &StringRecord,
+    headers: &StringRecord,
+    mapping: &ColumnMapping,
+) -> bool {
+    let is_empty = record.iter().all(|value| value.trim().is_empty());
+    let is_header = record
+        .iter()
+        .map(str::trim)
+        .eq(headers.iter().map(str::trim));
+    let is_heading = mapping
+        .value(record, &mapping.description_column)
+        .is_ok_and(is_account_heading)
+        && mapping
+            .optional_value(record, Some(&mapping.date_column))
+            .is_none();
+    is_empty || is_header || is_heading
 }
 
 fn is_account_heading(value: &str) -> bool {
@@ -634,6 +677,9 @@ fn clean_date_value(value: &str) -> String {
 fn normalize_date(value: &str, format: Option<&str>) -> Result<String, String> {
     let value = clean_date_value(value);
     let value = value.as_str();
+    if value.is_empty() {
+        return Err("Date is empty".to_string());
+    }
     let parts: Vec<_> = value
         .split(|character: char| matches!(character, '.' | '/' | '-'))
         .collect();
@@ -825,6 +871,73 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn ignores_header_and_empty_rows() {
+        let pool = crate::build_pool("sqlite::memory:", true).await.unwrap();
+        let user = User {
+            id: 1,
+            ..Default::default()
+        };
+        sqlx::query("insert into users (id, email, name, oauth_provider, oauth_id) values (1, 'user@example.com', 'User', 'test', 'user')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("insert into households (id, name) values (1, 'Home')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "budget2-csv-ignored-rows-test-{}.csv",
+            std::process::id()
+        ));
+        fs::write(
+            &path,
+            "Date,Description,Amount\n,【Card A】,\n2026-01-01,Coffee,10\n,,\n \u{3000}, ,\n Date,Description ,Amount\n,【Card B】,\nbad,Tea,20\n,Total,30\n",
+        )
+        .unwrap();
+        let mapping = ColumnMapping {
+            csrf_token: String::new(),
+            file_id: String::new(),
+            date_column: "Date".into(),
+            date_format: None,
+            income_column: String::new(),
+            expense_column: "Amount".into(),
+            description_column: "Description".into(),
+            account_column: None,
+            account_fixed_name: Some("Checking".into()),
+            category_column: None,
+            currency_multiplier: None,
+            header_map: HashMap::new(),
+        };
+        let result = import_csv_file(&pool, &user, 1, &path, mapping).await;
+        fs::remove_file(&path).unwrap();
+        let result = result.unwrap();
+
+        // Rows with actual but invalid data must still be reported.
+        let error_rows: Vec<_> = result.errors.iter().map(|err| err.row_number).collect();
+        assert_eq!(error_rows, [8, 9]);
+        assert_eq!(result.successful, 1);
+        assert_eq!(result.total_rows, 3);
+    }
+
+    #[test]
+    fn describes_rows_in_a_readable_format() {
+        let headers = StringRecord::from(vec!["Date", "Shop", "", "Note"]);
+        let record = StringRecord::from(vec![
+            "",
+            " Coffee ",
+            "10",
+            "（内消費税\u{3000}\u{3000}\u{3000}－８円）",
+        ]);
+        assert_eq!(
+            describe_row(&record, &headers),
+            "Shop: Coffee · 10 · Note: （内消費税 －８円）"
+        );
+    }
+
+    #[test]
+    fn reports_missing_date() {
+        assert_eq!(normalize_date(" ", None).unwrap_err(), "Date is empty");
     }
 
     #[test]
