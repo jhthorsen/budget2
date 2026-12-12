@@ -457,25 +457,22 @@ fn describe_row(record: &StringRecord, headers: &StringRecord) -> String {
         .join(" · ")
 }
 
-/// Empty rows, repeated header rows and account headings carry no transaction,
-/// so they should not be reported as invalid.
+/// Repeated header rows and rows without a date (such as empty rows, account
+/// headings and totals) carry no transaction, so they should not be reported
+/// as invalid.
 fn is_ignorable_row(
     record: &StringRecord,
     headers: &StringRecord,
     mapping: &ColumnMapping,
 ) -> bool {
-    let is_empty = record.iter().all(|value| value.trim().is_empty());
     let is_header = record
         .iter()
         .map(str::trim)
         .eq(headers.iter().map(str::trim));
-    let is_heading = mapping
-        .value(record, &mapping.description_column)
-        .is_ok_and(is_account_heading)
-        && mapping
-            .optional_value(record, Some(&mapping.date_column))
-            .is_none();
-    is_empty || is_header || is_heading
+    let has_empty_date = mapping
+        .value(record, &mapping.date_column)
+        .is_ok_and(|date| date.trim().is_empty());
+    is_header || has_empty_date
 }
 
 fn is_account_heading(value: &str) -> bool {
@@ -881,7 +878,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ignores_header_and_empty_rows() {
+    async fn ignores_rows_without_transactions() {
         let pool = crate::build_pool("sqlite::memory:", true).await.unwrap();
         let user = User {
             id: 1,
@@ -920,11 +917,11 @@ mod tests {
         fs::remove_file(&path).unwrap();
         let result = result.unwrap();
 
-        // Rows with actual but invalid data must still be reported.
+        // Rows without a date are ignored, but invalid dates must still be reported.
         let error_rows: Vec<_> = result.errors.iter().map(|err| err.row_number).collect();
-        assert_eq!(error_rows, [8, 9]);
+        assert_eq!(error_rows, [8]);
         assert_eq!(result.successful, 1);
-        assert_eq!(result.total_rows, 3);
+        assert_eq!(result.total_rows, 2);
     }
 
     #[test]
