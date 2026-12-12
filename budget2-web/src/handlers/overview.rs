@@ -2,15 +2,12 @@ use super::dashboard::DashboardQuery;
 use crate::helpers::*;
 use axum::extract::RawQuery;
 use chrono::NaiveDate;
-use model::{DateType, TransactionType};
+use model::DateType;
 use serde::Deserialize;
 
 /// Query-string state only used by the overview.
 #[derive(Debug, Default, Deserialize)]
 pub struct OverviewQuery {
-    /// Shows income when `income`, otherwise expenses.
-    #[serde(default, rename = "type")]
-    transaction_type: String,
     /// Sums by transaction date when `processed`, otherwise by billing date.
     #[serde(default)]
     date_type: String,
@@ -22,14 +19,6 @@ impl OverviewQuery {
             DateType::Processed
         } else {
             DateType::Billed
-        }
-    }
-
-    fn transaction_type(&self) -> TransactionType {
-        if self.transaction_type == TransactionType::Income.as_str() {
-            TransactionType::Income
-        } else {
-            TransactionType::Expense
         }
     }
 }
@@ -54,7 +43,7 @@ fn month_range(date: &str, months: &[String], today: NaiveDate) -> Option<(Strin
     Some((from, to))
 }
 
-/// Values rendered into the table with income or expenses per account and month.
+/// Values rendered into the table with income minus expenses per account and month.
 #[derive(Template)]
 #[template(path = "overview/index.html")]
 struct OverviewTemplate {
@@ -64,7 +53,6 @@ struct OverviewTemplate {
     month_from: String,
     month_to: String,
     table: model::MonthlyTable,
-    is_income: bool,
     date_type: DateType,
     /// The requested date filter, kept when switching between the date types.
     date: String,
@@ -73,15 +61,13 @@ struct OverviewTemplate {
 
 impl OverviewTemplate {
     fn title(&self) -> &'static str {
-        self.title_for(&self.date_type)
+        Self::title_for(&self.date_type)
     }
 
-    fn title_for(&self, date_type: &DateType) -> &'static str {
-        match (self.is_income, date_type) {
-            (false, DateType::Billed) => "Billed by account",
-            (false, DateType::Processed) => "Spending by account",
-            (true, DateType::Billed) => "Billed income by account",
-            (true, DateType::Processed) => "Income by account",
+    fn title_for(date_type: &DateType) -> &'static str {
+        match date_type {
+            DateType::Billed => "Billed by account",
+            DateType::Processed => "Spending by account",
         }
     }
 }
@@ -115,13 +101,11 @@ pub async fn get(
     let today = chrono::Local::now().date_naive();
     let (month_from, month_to) = month_range(&query.date, &months, today).unwrap_or_default();
     let date = format!("{month_from}..{month_to}");
-    let transaction_type = overview.transaction_type();
     let table = model::MonthlyTable::load(
         &state.pool,
         membership.household_id,
         user.id,
         membership.role,
-        transaction_type,
         date_type,
         Some(&date),
     )
@@ -133,7 +117,6 @@ pub async fn get(
         month_from,
         month_to,
         table,
-        is_income: transaction_type == TransactionType::Income,
         date_type,
         date: query.date.trim().to_owned(),
         csrf_token: csrf_token(&session).await?,
@@ -198,7 +181,6 @@ mod tests {
                 month_from: "2026-01".into(),
                 month_to: "2026-01".into(),
                 table,
-                is_income: true,
                 date_type,
                 date: "2026-01".into(),
                 csrf_token: String::new(),
@@ -206,17 +188,16 @@ mod tests {
             .render()
             .unwrap()
         };
-        let toggles = ["billed", "processed"].map(|date_type| {
-            format!("/dashboard?date_type={date_type}&amp;type=income&amp;date=2026-01")
-        });
+        let toggles = ["billed", "processed"]
+            .map(|date_type| format!("/dashboard?date_type={date_type}&amp;date=2026-01"));
 
         let empty = page(DateType::Billed, model::MonthlyTable::default());
         assert!(empty.contains("No transactions have a billing date."));
         assert!(toggles.iter().all(|url| empty.contains(url)), "{empty}");
 
         for (date_type, title) in [
-            (DateType::Billed, "Billed income by account</h1>"),
-            (DateType::Processed, ">Income by account</h1>"),
+            (DateType::Billed, "Billed by account</h1>"),
+            (DateType::Processed, ">Spending by account</h1>"),
         ] {
             let amount = model::MonthlyAmount {
                 amount: 30.0,
@@ -246,19 +227,6 @@ mod tests {
             let field = format!(r#"name="date_type" value="{mode}""#);
             assert!(html.contains(&field), "{html}");
             assert_eq!(html.matches(r#"data-tooltip="2 transactions""#).count(), 2);
-        }
-    }
-
-    #[test]
-    fn shows_expenses_unless_income_is_requested() {
-        for (url, expected) in [
-            ("/dashboard", TransactionType::Expense),
-            ("/dashboard?type=expense", TransactionType::Expense),
-            ("/dashboard?type=unknown", TransactionType::Expense),
-            ("/dashboard?date=2026&type=income", TransactionType::Income),
-        ] {
-            let query = Query::<OverviewQuery>::try_from_uri(&url.parse().unwrap()).unwrap();
-            assert_eq!(query.transaction_type(), expected, "{url}");
         }
     }
 }

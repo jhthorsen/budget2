@@ -3,23 +3,7 @@ use super::{Dashboard, DateFilter, DateType, Pool, Role};
 use chrono::{Months, NaiveDate};
 use std::collections::HashMap;
 
-/// Kind of transactions summed in a monthly table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransactionType {
-    Income,
-    Expense,
-}
-
-impl TransactionType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Income => "income",
-            Self::Expense => "expense",
-        }
-    }
-}
-
-/// Income or expenses per account and month, for the accounts that have any.
+/// Income minus expenses per account and month, for the accounts with transactions.
 #[derive(Debug, Default)]
 pub struct MonthlyTable {
     /// Columns, ordered by name.
@@ -57,7 +41,7 @@ pub struct MonthlyRow {
     pub amounts: Vec<MonthlyAmount>,
 }
 
-/// Sum of income or expenses, which is negative when refunds exceed the expenses.
+/// Income minus expenses, which is negative when more is spent than received.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct MonthlyAmount {
     pub amount: f64,
@@ -121,7 +105,6 @@ impl MonthlyTable {
         household_id: i64,
         viewer_id: i64,
         role: Role,
-        transaction_type: TransactionType,
         date_type: DateType,
         date: Option<&str>,
     ) -> Result<Self, sqlx::Error> {
@@ -133,15 +116,14 @@ impl MonthlyTable {
             Dashboard::transaction_filter_options(pool, household_id, viewer_id, role).await?;
         let date_column = date_type.column();
         let sums = sqlx::query_as::<_, (String, String, f64, i64)>(&format!(
-            r#"select coalesce(nullif(a.friendly, ''), a.name) as account, substr({date_column}, 1, 7) as month, sum(t.amount) as amount, count(*) as count
+            r#"select coalesce(nullif(a.friendly, ''), a.name) as account, substr({date_column}, 1, 7) as month, sum(case when t.type = 'income' then t.amount else -t.amount end) as amount, count(*) as count
             from transactions t join accounts a on a.id = t.account_id
-            where a.household_id = ? and t.type = ?
+            where a.household_id = ?
               and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))
               and {date_column} >= ? and {date_column} < ?
             group by account, month"#,
         ))
         .bind(household_id)
-        .bind(transaction_type.as_str())
         .bind(role.as_str())
         .bind(role.as_str())
         .bind(viewer_id)
@@ -323,17 +305,9 @@ mod tests {
 
     async fn table(pool: &Pool, date: &str) -> MonthlyTable {
         let date = (!date.is_empty()).then_some(date);
-        MonthlyTable::load(
-            pool,
-            1,
-            1,
-            Role::Manager,
-            TransactionType::Expense,
-            DateType::Processed,
-            date,
-        )
-        .await
-        .unwrap()
+        MonthlyTable::load(pool, 1, 1, Role::Manager, DateType::Processed, date)
+            .await
+            .unwrap()
     }
 
     /// Bills some of the transactions, one of them in a month without transactions.
@@ -371,18 +345,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sums_expenses_by_month_and_friendly_account_name() {
+    async fn sums_income_minus_expenses_by_month_and_friendly_account_name() {
         let table = table(&pool(TRANSACTIONS).await, "2026-01..2026-03").await;
         assert_eq!(
             columns(&table),
-            [("Card", 300.0, 100.0), ("Cash", 35.0, 35.0 / 3.0)]
+            [("Card", -300.0, -100.0), ("Cash", 8965.0, 8965.0 / 3.0)]
         );
         assert_eq!(
             rows(&table),
             [
-                ("2026-03", "2026-03", vec![200.0, 5.0]),
+                ("2026-03", "2026-03", vec![-200.0, 8995.0]),
                 ("2026-02", "2026-02", vec![0.0, 0.0]),
-                ("2026-01", "2026-01", vec![100.0, 30.0]),
+                ("2026-01", "2026-01", vec![-100.0, -30.0]),
             ]
         );
     }
@@ -394,15 +368,18 @@ mod tests {
         assert_eq!(
             rows(&range),
             [
-                ("2026-03", "2026-03-01..2026-03-10", vec![200.0, 0.0]),
+                ("2026-03", "2026-03-01..2026-03-10", vec![-200.0, 9000.0]),
                 ("2026-02", "2026-02", vec![0.0, 0.0]),
-                ("2026-01", "2026-01-15..2026-01-31", vec![100.0, 20.0]),
+                ("2026-01", "2026-01-15..2026-01-31", vec![-100.0, -20.0]),
             ]
         );
         assert_eq!(range.date, "2026-01-15..2026-03-10");
 
         let day = table(&pool, "2026-03-10").await;
-        assert_eq!(rows(&day), [("2026-03", "2026-03-10", vec![200.0])]);
+        assert_eq!(
+            rows(&day),
+            [("2026-03", "2026-03-10", vec![-200.0, 9000.0])]
+        );
     }
 
     #[tokio::test]
@@ -425,7 +402,7 @@ mod tests {
         .await;
         let table = table(&pool, "").await;
         assert_eq!(table.months.len(), 12);
-        assert_eq!(columns(&table), [("Cash", 6.0, 0.5)]);
+        assert_eq!(columns(&table), [("Cash", -6.0, -0.5)]);
     }
 
     #[tokio::test]
@@ -459,7 +436,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_without_spending() {
+    async fn empty_without_transactions() {
         let without_transactions = pool("").await;
         let with_transactions = pool(TRANSACTIONS).await;
         for (pool, date) in [
@@ -481,41 +458,32 @@ mod tests {
             (2, Role::Member, vec!["Second"]),
             (2, Role::Assistant, vec!["Cash", "Second"]),
         ] {
-            let table = MonthlyTable::load(
-                &pool,
-                1,
-                viewer_id,
-                role,
-                TransactionType::Expense,
-                DateType::Processed,
-                Some("2026"),
-            )
-            .await
-            .unwrap();
+            let table =
+                MonthlyTable::load(&pool, 1, viewer_id, role, DateType::Processed, Some("2026"))
+                    .await
+                    .unwrap();
             let names: Vec<_> = table.accounts.iter().map(|a| a.name.as_str()).collect();
             assert_eq!(names, expected);
         }
     }
 
     #[tokio::test]
-    async fn sums_income_for_accounts_that_have_any() {
-        let table = MonthlyTable::load(
-            &pool(TRANSACTIONS).await,
-            1,
-            1,
-            Role::Manager,
-            TransactionType::Income,
-            DateType::Processed,
-            Some("2026-02..2026-03"),
+    async fn includes_accounts_with_only_income_and_adds_refunds() {
+        let pool = pool(
+            "(1, 1, 1, 'income', 50, 50, 'Salary', '2026-01-01'),
+             (1, 1, 2, 'expense', 10, 10, 'Shoes', '2026-01-02'),
+             (1, 1, 2, 'expense', -30, -30, 'Refund', '2026-01-03'),
+             (2, 2, 4, 'income', 8, 8, 'Gift', '2026-01-04'),
+             (2, 2, 4, 'expense', 8, 8, 'Lunch', '2026-01-05')",
         )
-        .await
-        .unwrap();
-        assert_eq!(columns(&table), [("Cash", 9000.0, 4500.0)]);
+        .await;
+        let table = table(&pool, "2026-01").await;
         assert_eq!(
-            rows(&table),
+            columns(&table),
             [
-                ("2026-03", "2026-03", vec![9000.0]),
-                ("2026-02", "2026-02", vec![0.0]),
+                ("Card", 20.0, 20.0),
+                ("Cash", 50.0, 50.0),
+                ("Second", 0.0, 0.0),
             ]
         );
     }
@@ -523,19 +491,9 @@ mod tests {
     #[tokio::test]
     async fn billed_transactions_are_summed_by_billing_month() {
         let pool = pool(TRANSACTIONS).await;
-        let load = |transaction_type, date| {
-            MonthlyTable::load(
-                &pool,
-                1,
-                1,
-                Role::Manager,
-                transaction_type,
-                DateType::Billed,
-                date,
-            )
-        };
+        let load = |date| MonthlyTable::load(&pool, 1, 1, Role::Manager, DateType::Billed, date);
         // Nothing is billed yet, and there is no fallback to the transaction date.
-        let table = load(TransactionType::Expense, None).await.unwrap();
+        let table = load(None).await.unwrap();
         assert!(table.accounts.is_empty() && table.months.is_empty());
 
         bill(&pool).await;
@@ -544,31 +502,27 @@ mod tests {
             .unwrap();
         assert_eq!(months, ["2026-03", "2026-04", "2026-05", "2026-06"]);
 
-        let table = load(TransactionType::Expense, Some("2026")).await.unwrap();
+        let table = load(Some("2026")).await.unwrap();
         assert_eq!(
             columns(&table),
-            [("Card", 100.0, 25.0), ("Cash", 35.0, 8.75)]
+            [("Card", -100.0, -25.0), ("Cash", 8965.0, 2241.25)]
         );
         assert_eq!(
             rows(&table),
             [
-                ("2026-06", "2026-06", vec![0.0, 5.0]),
+                ("2026-06", "2026-06", vec![0.0, 8995.0]),
                 ("2026-05", "2026-05", vec![0.0, 0.0]),
                 ("2026-04", "2026-04", vec![0.0, 0.0]),
-                ("2026-03", "2026-03", vec![100.0, 30.0]),
+                ("2026-03", "2026-03", vec![-100.0, -30.0]),
             ]
         );
-        let income = load(TransactionType::Income, Some("2026-06"))
-            .await
-            .unwrap();
-        assert_eq!(columns(&income), [("Cash", 9000.0, 9000.0)]);
     }
 
     #[tokio::test]
     async fn counts_the_transactions_behind_each_amount() {
         let table = table(&pool(TRANSACTIONS).await, "2026-01..2026-03").await;
         let totals: Vec<_> = table.accounts.iter().map(|a| a.total.tooltip()).collect();
-        assert_eq!(totals, ["2 transactions", "3 transactions"]);
+        assert_eq!(totals, ["2 transactions", "4 transactions"]);
         let january: Vec<_> = table.months[2]
             .amounts
             .iter()
@@ -586,61 +540,50 @@ mod tests {
             (DateType::Processed, "2026-01-15..2026-03-10"),
             (DateType::Billed, "2026-03-05..2026-06-20"),
         ] {
-            for transaction_type in [TransactionType::Income, TransactionType::Expense] {
-                let table = MonthlyTable::load(
-                    &pool,
-                    1,
-                    1,
-                    Role::Manager,
-                    transaction_type,
-                    date_type,
-                    Some(date),
-                )
+            let table = MonthlyTable::load(&pool, 1, 1, Role::Manager, date_type, Some(date))
                 .await
                 .unwrap();
-                assert!(!table.accounts.is_empty());
-                let mut links = Vec::new();
-                for (index, account) in table.accounts.iter().enumerate() {
-                    links.push((table.date.as_str(), account.name.as_str(), account.total));
-                    for month in &table.months {
-                        links.push((
-                            month.date.as_str(),
-                            account.name.as_str(),
-                            month.amounts[index],
-                        ));
-                    }
+            assert!(!table.accounts.is_empty());
+            let mut links = Vec::new();
+            for (index, account) in table.accounts.iter().enumerate() {
+                links.push((table.date.as_str(), account.name.as_str(), account.total));
+                for month in &table.months {
+                    links.push((
+                        month.date.as_str(),
+                        account.name.as_str(),
+                        month.amounts[index],
+                    ));
                 }
-                for (date, account, amount) in links {
-                    let filters = TransactionFilters {
-                        date: Some(date),
-                        date_type,
-                        account: Some(account),
-                        ..Default::default()
-                    };
-                    let report = Dashboard::report(&pool, 1, 1, Role::Manager, filters)
-                        .await
-                        .unwrap();
-                    let total = match transaction_type {
-                        TransactionType::Income => report.income,
-                        TransactionType::Expense => report.expenses,
-                    };
-                    assert_eq!(total, amount.amount, "{date} {account}");
-                    let page = Dashboard::transactions(&pool, 1, 1, Role::Manager, filters, 0, 60)
-                        .await
-                        .unwrap();
-                    let count = page
-                        .transactions
-                        .iter()
-                        .filter(|t| t.transaction_type == transaction_type.as_str())
-                        .count();
-                    assert_eq!(count as i64, amount.count, "{date} {account}");
-                }
+            }
+            for (date, account, amount) in links {
+                let filters = TransactionFilters {
+                    date: Some(date),
+                    date_type,
+                    account: Some(account),
+                    ..Default::default()
+                };
+                let report = Dashboard::report(&pool, 1, 1, Role::Manager, filters)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    report.income - report.expenses,
+                    amount.amount,
+                    "{date} {account}"
+                );
+                let page = Dashboard::transactions(&pool, 1, 1, Role::Manager, filters, 0, 60)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    page.transactions.len() as i64,
+                    amount.count,
+                    "{date} {account}"
+                );
             }
         }
     }
 
     #[test]
-    fn formats_refunds_with_a_minus_sign() {
+    fn formats_negative_totals_with_a_minus_sign() {
         for (amount, expected) in [
             (1234.5, "1,234"),
             (-1234.0, "−1,234"),

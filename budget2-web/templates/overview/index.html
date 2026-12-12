@@ -9,14 +9,13 @@
   <div class="overview-controls flex-wrap">
     <div id="date_type" role="group" aria-label="Date to sum by">
       {% for option in [model::DateType::Billed, model::DateType::Processed] %}
-      <a href="/dashboard?date_type={{ option.as_str() }}{% if is_income %}&amp;type=income{% endif %}{% if !date.is_empty() %}&amp;date={{ date|urlencode }}{% endif %}"
-        role="button" {% if *option == date_type %}aria-current="true"{% else %}class="outline"{% endif %}>{{ self.title_for(option) }}</a>
+      <a href="/dashboard?date_type={{ option.as_str() }}{% if !date.is_empty() %}&amp;date={{ date|urlencode }}{% endif %}"
+        role="button" {% if *option == date_type %}aria-current="true"{% else %}class="outline"{% endif %}>{{ Self::title_for(option) }}</a>
       {% endfor %}
     </div>
     {% if !months.is_empty() %}
     <form id="month_filter" action="/dashboard" method="get">
       <input type="hidden" name="date_type" value="{{ date_type.as_str() }}">
-      {% if is_income %}<input type="hidden" name="type" value="income">{% endif %}
       <input type="hidden" name="date" value="{{ month_from }}..{{ month_to }}">
       <div id="date_range" class="flex-wrap" role="group" aria-label="Filter by months">
         <label>From
@@ -42,7 +41,7 @@
   {% if months.is_empty() && date_type == model::DateType::Billed %}
   <p class="muted">No transactions have a billing date. Select a billing date column when importing to see them here.</p>
   {% else if table.accounts.is_empty() %}
-  <p class="muted">No {% if is_income %}income{% else %}spending{% endif %} in this period.</p>
+  <p class="muted">No transactions in this period.</p>
   {% else %}
   <div class="monthly-scroll" role="region" aria-labelledby="monthly_title" tabindex="0">
     <table class="striped">

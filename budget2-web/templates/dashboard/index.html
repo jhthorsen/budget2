@@ -6,15 +6,15 @@
 <article class="dashboard-page">
   <section class="dashboard-stats grid" aria-label="Monthly summary">
     <article>
-      <a href="/dashboard?type=income&amp;date_type={{ filters.date_type().as_str() }}&amp;date={{ filters.date|urlencode }}" data-placement="bottom"
-        data-tooltip="Total income matching the current filters. Click to see it per month and account">
+      <a href="/dashboard?date_type={{ filters.date_type().as_str() }}&amp;date={{ filters.date|urlencode }}" data-placement="bottom"
+        data-tooltip="Total income matching the current filters. Click to see the total per month and account">
         <small class="muted">Income</small>
         <strong class="stat-value income">{{ formatted_income }}</strong>
       </a>
     </article>
     <article>
       <a href="/dashboard?date_type={{ filters.date_type().as_str() }}&amp;date={{ filters.date|urlencode }}" data-placement="bottom"
-        data-tooltip="Total expenses matching the current filters. Click to see them per month and account">
+        data-tooltip="Total expenses matching the current filters. Click to see the total per month and account">
         <small class="muted">Spent</small>
         <strong class="stat-value expense">{{ formatted_expenses }}</strong>
       </a>
@@ -241,7 +241,8 @@
     const AXIS_Y = HEIGHT - BOTTOM_PADDING;
     const PLOT_BOTTOM = AXIS_Y - AXIS_OFFSET;
     const PLOT_HEIGHT = PLOT_BOTTOM - TOP_PADDING;
-    const MAX_DAILY_BARS = 62;
+    // The longest two months, such as July 1 to September 1.
+    const MAX_DAILY_BARS = 63;
     const MAX_BAR_WIDTH = 64;
     const DAY_MS = 24 * 60 * 60 * 1000;
     const controls = document.getElementById("chart_series_controls");
