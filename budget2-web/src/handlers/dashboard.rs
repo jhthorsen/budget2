@@ -39,7 +39,7 @@ fn chart_series(points: Vec<model::LinePoint>) -> Vec<ChartSeries> {
 /// Query-string state shared by the dashboard summary, chart, and transaction list.
 #[derive(Debug, Default, Deserialize)]
 pub struct DashboardQuery {
-    /// A month (`YYYY-MM`) or day (`YYYY-MM-DD`) prefix for `processed_at`.
+    /// A year, month (`YYYY-MM`) or day (`YYYY-MM-DD`), or a range of those such as `2026-01..2026-03`.
     #[serde(default)]
     date: String,
     /// Case-insensitive substring to find in the transaction description.
@@ -68,6 +68,22 @@ impl DashboardQuery {
             category_id: self.category.parse().ok(),
             minimum_amount: self.amount.parse().ok(),
         }
+    }
+
+    /// First day of the date filter for the date picker, or empty when not limited.
+    fn date_from(&self) -> String {
+        model::DateFilter::parse(&self.date)
+            .and_then(|filter| filter.from())
+            .map(|date| date.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Last day of the date filter for the date picker, or empty when not limited.
+    fn date_to(&self) -> String {
+        model::DateFilter::parse(&self.date)
+            .and_then(|filter| filter.to())
+            .map(|date| date.to_string())
+            .unwrap_or_default()
     }
 
     fn account_id(&self) -> i64 {
@@ -271,4 +287,27 @@ pub async fn save_transaction(
     .await?
     .ok_or("Transaction was not found or cannot be edited.")?;
     Ok(Html(TransactionSavedTemplate { transaction }.render()?).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_pickers_show_the_inclusive_range() {
+        for (date, from, to) in [
+            ("2026-01-15..2026-03-10", "2026-01-15", "2026-03-10"),
+            (" 2026-03 ", "2026-03-01", "2026-03-31"),
+            ("2026-01-15..", "2026-01-15", ""),
+            ("", "", ""),
+            ("invalid", "", ""),
+        ] {
+            let query = DashboardQuery {
+                date: date.into(),
+                ..Default::default()
+            };
+            assert_eq!(query.date_from(), from, "{date}");
+            assert_eq!(query.date_to(), to, "{date}");
+        }
+    }
 }

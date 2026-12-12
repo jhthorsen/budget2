@@ -29,6 +29,14 @@
     <h1 id="chart-title">{% if filters.account_id() == -1 %}Daily income and expenses by account{% else %}Daily income
       and expenses by category in {% for account in transaction_filter_accounts %}{% if account.id ==
       filters.account_id() %}{{ account.name }}{% endif %}{% endfor %}{% endif %}</h1>
+    <div id="date_range" class="flex-wrap" role="group" aria-label="Filter by date range">
+      <label>From
+        <input id="date_from" type="date" min="1900-01-01" max="2999-12-31" value="{{ filters.date_from() }}">
+      </label>
+      <label>To
+        <input id="date_to" type="date" min="1900-01-01" max="2999-12-31" value="{{ filters.date_to() }}">
+      </label>
+    </div>
     <svg class="transactions-chart" width="100%" height="300" data-plot-left="90" data-plot-right="620" role="img"
       aria-labelledby="chart-title">
     </svg>
@@ -58,9 +66,9 @@
             </tr>
             <tr class="transaction-filters">
               <th>
-                <label data-tooltip="Filter by YYYY-MM or YYYY-MM-DD">
+                <label data-tooltip="Filter by 2026-03, 2026-03-10 or 2026-01..2026-03">
                   <span class="visually-hidden">Filter by date</span>
-                  <input name="date" type="search" value="{{ filters.date }}" aria-label="Filter by month or date">
+                  <input name="date" type="search" value="{{ filters.date }}" aria-label="Filter by month, date or date range">
                 </label>
               </th>
               <th>
@@ -137,6 +145,28 @@
       font-size: clamp(1.75rem, 4vw, 2.35rem);
     }
 
+    /* Wide enough for 2026-01-15..2026-03-10 */
+    input[name="date"] {
+      min-width: 16rem;
+    }
+
+    #date_range {
+      width: auto;
+      box-shadow: none;
+
+      label {
+        display: flex;
+        flex: 0 1 auto;
+        align-items: center;
+        gap: 0.5rem;
+      }
+
+      input {
+        width: auto;
+        margin: 0;
+      }
+    }
+
     .transactions-chart {
       display: block;
       width: 100%;
@@ -178,6 +208,7 @@
     .series-controls {
       font-size: 0.85rem;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: center;
       gap: 1rem;
@@ -222,6 +253,55 @@
         clearTimeout(submitTimer);
         submitTimer = setTimeout(() => form.requestSubmit(), 350);
       });
+    }
+
+    const dateText = form.elements.date;
+    const dateFrom = document.getElementById("date_from");
+    const dateTo = document.getElementById("date_to");
+    const pickedDates = () => `${dateFrom.value}..${dateTo.value}`;
+    let appliedDates = pickedDates();
+    let typingDate = false;
+
+    // Uses the shortest text for the picked dates: a year, month, day, or range.
+    function dateRangeText() {
+      const [from, to] = dateFrom.value && dateTo.value
+        ? [dateFrom.value, dateTo.value].sort()
+        : [dateFrom.value, dateTo.value];
+      if (!from && !to) return "";
+      if (from === to) return from;
+      const [year, month] = from.split("-");
+      if (from === `${year}-01-01` && to === `${year}-12-31`) return year;
+      const lastDay = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+      if (from === `${year}-${month}-01` && to === `${year}-${month}-${lastDay}`) return `${year}-${month}`;
+      return `${from}..${to}`;
+    }
+
+    function applyDates() {
+      if (pickedDates() === appliedDates || !dateFrom.checkValidity() || !dateTo.checkValidity()) return;
+      appliedDates = pickedDates();
+      clearTimeout(submitTimer);
+      dateText.value = dateRangeText();
+      form.requestSubmit();
+    }
+
+    for (const picker of [dateFrom, dateTo]) {
+      picker.addEventListener("pointerdown", () => typingDate = false);
+      picker.addEventListener("click", () => {
+        try {
+          picker.showPicker();
+        } catch {
+          // The browser's own calendar button still works.
+        }
+      });
+      // Submitting replaces the page, so wait for Enter or blur while a date is being typed.
+      picker.addEventListener("keydown", event => {
+        if (event.key === "Enter") applyDates();
+        else typingDate = true;
+      });
+      picker.addEventListener("change", () => {
+        if (!typingDate) applyDates();
+      });
+      picker.addEventListener("blur", applyDates);
     }
 
     const chart = document.querySelector(".transactions-chart");

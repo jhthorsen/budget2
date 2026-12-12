@@ -162,7 +162,7 @@ pub struct LinePoint {
 /// Optional criteria applied to dashboard totals, chart data, and table rows.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TransactionFilters<'a> {
-    /// Optional month/day prefix matched against `processed_at`.
+    /// Optional `processed_at` prefix, or an inclusive range such as `2026-01..2026-03`.
     pub date: Option<&'a str>,
     /// Optional case-insensitive substring matched against `description`.
     pub description: Option<&'a str>,
@@ -172,6 +172,85 @@ pub struct TransactionFilters<'a> {
     pub category_id: Option<i64>,
     /// Optional inclusive lower bound for `amount`.
     pub minimum_amount: Option<f64>,
+}
+
+/// Calendar bounds described by a date filter; an absent bound is unlimited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateFilter {
+    /// First matching day.
+    start: Option<NaiveDate>,
+    /// Day after the last matching day.
+    end: Option<NaiveDate>,
+}
+
+impl DateFilter {
+    /// Parses a year, month, day, or two of those separated by `..`, where either side can be empty.
+    pub fn parse(text: &str) -> Option<Self> {
+        let Some((left, right)) = text.split_once("..") else {
+            let (start, end) = date_period(text.trim())?;
+            return Some(Self {
+                start: Some(start),
+                end: Some(end),
+            });
+        };
+        let side = |text: &str| match text.trim() {
+            "" => Some(None),
+            text => date_period(text).map(Some),
+        };
+        let (mut left, mut right) = (side(left)?, side(right)?);
+        if let (Some((left_start, _)), Some((_, right_end))) = (left, right) {
+            if left_start >= right_end {
+                std::mem::swap(&mut left, &mut right);
+            }
+        }
+        Some(Self {
+            start: left.map(|(start, _)| start),
+            end: right.map(|(_, end)| end),
+        })
+    }
+
+    /// First matching day, if limited.
+    pub fn from(&self) -> Option<NaiveDate> {
+        self.start
+    }
+
+    /// Last matching day, if limited.
+    pub fn to(&self) -> Option<NaiveDate> {
+        self.end.and_then(|end| end.pred_opt())
+    }
+}
+
+/// Returns the first day of a year, month, or day, and the day after its last.
+fn date_period(text: &str) -> Option<(NaiveDate, NaiveDate)> {
+    let (date, months) = match text.len() {
+        4 => (format!("{text}-01-01"), 12),
+        7 => (format!("{text}-01"), 1),
+        10 => (text.to_owned(), 0),
+        _ => return None,
+    };
+    let start = NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok()?;
+    let end = if months == 0 {
+        start.succ_opt()?
+    } else {
+        start.checked_add_months(Months::new(months))?
+    };
+    Some((start, end))
+}
+
+/// Splits a date filter into SQL values: a prefix, an inclusive start, and an exclusive end.
+/// Anything that is not a valid range is matched as a prefix.
+fn date_conditions(date: Option<&str>) -> (Option<&str>, Option<String>, Option<String>) {
+    match date
+        .filter(|date| date.contains(".."))
+        .and_then(DateFilter::parse)
+    {
+        Some(range) => (
+            None,
+            range.start.map(|date| date.to_string()),
+            range.end.map(|date| date.to_string()),
+        ),
+        None => (date, None, None),
+    }
 }
 
 impl Dashboard {
@@ -196,6 +275,7 @@ impl Dashboard {
             filters.account_id,
         )
         .await?;
+        let (date_prefix, date_start, date_end) = date_conditions(filters.date);
         let (income, expenses, transaction_count, uncategorized_count) =
             sqlx::query_as::<_, (f64, f64, i64, i64)>(
             r#"select
@@ -207,6 +287,8 @@ impl Dashboard {
             where a.household_id = ?
               and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))
               and (? is null or t.processed_at like ? || '%')
+              and (? is null or t.processed_at >= ?)
+              and (? is null or t.processed_at < ?)
               and (? is null or instr(lower(t.description), lower(?)) > 0)
               and (? is null or coalesce(nullif(a.friendly, ''), a.name) =
                 (select coalesce(nullif(friendly, ''), name) from accounts where id = ? and household_id = ?))
@@ -219,8 +301,12 @@ impl Dashboard {
             .bind(viewer_id)
             .bind(role.as_str())
             .bind(viewer_id)
-            .bind(filters.date)
-            .bind(filters.date)
+            .bind(date_prefix)
+            .bind(date_prefix)
+            .bind(&date_start)
+            .bind(&date_start)
+            .bind(&date_end)
+            .bind(&date_end)
             .bind(filters.description)
             .bind(filters.description)
             .bind(filters.account_id)
@@ -322,6 +408,7 @@ impl Dashboard {
         offset: i64,
         limit: i64,
     ) -> Result<Transactions, sqlx::Error> {
+        let (date_prefix, date_start, date_end) = date_conditions(filters.date);
         let mut transactions = sqlx::query_as::<_, Transaction>(
             r#"select
               t.id,
@@ -338,6 +425,8 @@ impl Dashboard {
             left join categories c on c.id = t.category_id
             where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))
               and (? is null or t.processed_at like ? || '%')
+              and (? is null or t.processed_at >= ?)
+              and (? is null or t.processed_at < ?)
               and (? is null or instr(lower(t.description), lower(?)) > 0)
               and (? is null or coalesce(nullif(a.friendly, ''), a.name) =
                 (select coalesce(nullif(friendly, ''), name) from accounts where id = ? and household_id = ?))
@@ -352,8 +441,12 @@ impl Dashboard {
         .bind(viewer_id)
         .bind(role.as_str())
         .bind(viewer_id)
-        .bind(filters.date)
-        .bind(filters.date)
+        .bind(date_prefix)
+        .bind(date_prefix)
+        .bind(&date_start)
+        .bind(&date_start)
+        .bind(&date_end)
+        .bind(&date_end)
         .bind(filters.description)
         .bind(filters.description)
         .bind(filters.account_id)
@@ -397,22 +490,23 @@ async fn latest_report_month(
 fn chart_interval(report_month: &str, date_filter: Option<&str>) -> (String, String) {
     let month_start =
         |month: &str| NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").ok();
-    if let Some(date) = date_filter {
-        if date.len() == 7 {
-            if let Some(start) = month_start(date) {
-                if let Some(end) = start.checked_add_months(Months::new(1)) {
-                    return (start.to_string(), end.to_string());
-                }
-            }
-        } else if date.len() == 10 {
-            if let Ok(end) = NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-                if let (Some(start), Some(after)) =
-                    (end.checked_sub_months(Months::new(12)), end.succ_opt())
-                {
-                    return (start.to_string(), after.to_string());
-                }
-            }
-        }
+    if let Some((date, filter)) =
+        date_filter.and_then(|date| Some((date, DateFilter::parse(date)?)))
+    {
+        // A single day is shown with the preceding year for context.
+        let start = if date.len() == 10 && !date.contains("..") {
+            filter
+                .start
+                .and_then(|day| day.checked_sub_months(Months::new(12)))
+        } else {
+            filter.start
+        };
+        return (
+            start.map(|day| day.to_string()).unwrap_or_default(),
+            filter
+                .end
+                .map_or_else(|| "9999-12-31".to_owned(), |day| day.to_string()),
+        );
     }
     if let Some(start) = month_start(report_month) {
         if let (Some(from), Some(to)) = (
@@ -558,5 +652,96 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(transactions.transactions.len(), 2);
+    }
+
+    #[test]
+    fn parses_date_filters() {
+        for (text, from, to) in [
+            ("2026", "2026-01-01", "2026-12-31"),
+            ("2024-02", "2024-02-01", "2024-02-29"),
+            ("2026-03-10", "2026-03-10", "2026-03-10"),
+            ("2026-01..2026-03", "2026-01-01", "2026-03-31"),
+            ("2026-01-15 .. 2026-03-10", "2026-01-15", "2026-03-10"),
+            ("2026-03..2026", "2026-03-01", "2026-12-31"),
+            ("2026-03-10..2026-01-15", "2026-01-15", "2026-03-10"),
+            ("2026-02..2026-01", "2026-01-01", "2026-02-28"),
+            ("2026-01-15..", "2026-01-15", ""),
+            ("..2026-03", "", "2026-03-31"),
+            ("..", "", ""),
+        ] {
+            let filter = DateFilter::parse(text).unwrap_or_else(|| panic!("{text}"));
+            let display = |date: Option<NaiveDate>| date.map(|d| d.to_string()).unwrap_or_default();
+            assert_eq!(display(filter.from()), from, "{text}");
+            assert_eq!(display(filter.to()), to, "{text}");
+        }
+        for text in [
+            "",
+            "2026-1",
+            "2026-02-30",
+            "2026-01..abc",
+            "2026..2027..2028",
+        ] {
+            assert_eq!(DateFilter::parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn chart_interval_follows_the_date_filter() {
+        for (date, start, end) in [
+            (Some("2026-01-15..2026-03-10"), "2026-01-15", "2026-03-11"),
+            (Some("2026-01-15.."), "2026-01-15", "9999-12-31"),
+            (Some("..2026-03"), "", "2026-04-01"),
+            (Some("2025"), "2025-01-01", "2026-01-01"),
+            (Some("2026-03"), "2026-03-01", "2026-04-01"),
+            (Some("2026-03-10"), "2025-03-10", "2026-03-11"),
+            (Some("invalid"), "2025-07-01", "2026-07-01"),
+            (None, "2025-07-01", "2026-07-01"),
+        ] {
+            assert_eq!(
+                chart_interval("2026-06", date),
+                (start.to_owned(), end.to_owned()),
+                "{date:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn date_ranges_include_both_ends() {
+        let pool = crate::build_pool("sqlite::memory:", true).await.unwrap();
+        for statement in [
+            "insert into users (id, email, name, oauth_provider, oauth_id) values (1, 'range@example.com', 'Range', 'test', 'range')",
+            "insert into households (id, name) values (1, 'Family')",
+            "insert into accounts (id, user_id, household_id, name) values (1, 1, 1, 'Checking')",
+            "insert into transactions (user_id, account_id, type, amount, original_amount, description, processed_at) values
+             (1, 1, 'expense', 1, 1, 'A', '2026-01-14'),
+             (1, 1, 'expense', 2, 2, 'B', '2026-01-15'),
+             (1, 1, 'expense', 4, 4, 'C', '2026-03-10'),
+             (1, 1, 'expense', 8, 8, 'D', '2026-03-11')",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+
+        for (date, expenses, count) in [
+            ("2026-01-15..2026-03-10", 6.0, 2),
+            ("2026-01-15..", 14.0, 3),
+            ("..2026-03-10", 7.0, 3),
+            ("2026-03", 12.0, 2),
+            ("2026-0", 15.0, 4),
+            ("2026-01..abc", 0.0, 0),
+        ] {
+            let filters = TransactionFilters {
+                date: Some(date),
+                ..Default::default()
+            };
+            let report = Dashboard::report(&pool, 1, 1, crate::Role::Manager, filters)
+                .await
+                .unwrap();
+            assert_eq!(report.expenses, expenses, "{date}");
+            assert_eq!(report.transaction_count, count, "{date}");
+            let page = Dashboard::transactions(&pool, 1, 1, crate::Role::Manager, filters, 0, 60)
+                .await
+                .unwrap();
+            assert_eq!(page.transactions.len() as i64, count, "{date}");
+        }
     }
 }
