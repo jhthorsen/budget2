@@ -13,9 +13,13 @@ struct ChartSeries {
     points: Vec<model::LinePoint>,
 }
 
+/// Groups expenses by series name; income is not charted.
 fn chart_series(points: Vec<model::LinePoint>) -> Vec<ChartSeries> {
     let mut series = Vec::new();
-    for point in points {
+    for point in points
+        .into_iter()
+        .filter(|point| point.transaction_type == "expense")
+    {
         if let Some(index) = series
             .iter()
             .position(|item: &ChartSeries| item.name == point.series)
@@ -304,6 +308,29 @@ pub async fn save_transaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chart_series_only_include_expenses() {
+        let point = |series: &str, transaction_type: &str, amount| model::LinePoint {
+            day: "2026-03-01".into(),
+            series: series.into(),
+            amount,
+            transaction_type: transaction_type.into(),
+            original_currency: String::new(),
+        };
+        let series = chart_series(vec![
+            point("Salary", "income", 100.0),
+            point("Checking", "income", 50.0),
+            point("Checking", "expense", 20.0),
+            point("Card", "expense", 10.0),
+        ]);
+
+        let summary: Vec<_> = series
+            .iter()
+            .map(|item| (item.name.as_str(), item.points.len(), item.points[0].amount))
+            .collect();
+        assert_eq!(summary, [("Card", 1, 10.0), ("Checking", 1, 20.0)]);
+    }
 
     #[test]
     fn detects_filters_other_than_the_date() {

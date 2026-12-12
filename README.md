@@ -5,7 +5,7 @@ A personal-finance web app for tracking accounts, categories, transactions, and 
 ## Features
 
 - Overview of income and spending per account and month
-- Transactions with filters, spending summaries and a daily chart
+- Transactions with filters, spending summaries and a stacked expense chart
 - Household accounts with manager, assistant, and member roles
 - CSV transaction imports with column mapping and reusable import rules
 - OpenID Connect sign-in

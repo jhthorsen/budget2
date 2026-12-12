@@ -37,19 +37,18 @@
   </section>
 
   <section class="breakdown-panel">
-    <h1 id="chart-title">{% if filters.account_id() == -1 %}Daily income and expenses by account{% else %}Daily income
-      and expenses by category in {% for account in transaction_filter_accounts %}{% if account.id ==
-      filters.account_id() %}{{ account.name }}{% endif %}{% endfor %}{% endif %}</h1>
+    <h1 id="chart-title">{% if filters.account_id() == -1 %}Expenses by account{% else %}Expenses by category in {% for
+      account in transaction_filter_accounts %}{% if account.id == filters.account_id() %}{{ account.name }}{% endif
+      %}{% endfor %}{% endif %}</h1>
     {% include "dashboard/date_range.html" %}
-    <svg class="transactions-chart" width="100%" height="300" data-plot-left="90" data-plot-right="620" role="img"
+    <svg class="transactions-chart" width="100%" height="300" data-plot-left="90" role="img"
       aria-labelledby="chart-title">
     </svg>
-    <p class="chart-line-key"><span class="income"></span>Income <span class="expense"></span>Expenses</p>
     <fieldset id="chart_series_controls" class="series-controls" aria-label="Chart series">
       {% for series in chart_series %}
       <label style="--series-color: {{ series.color }}" data-series="{{ series.name }}"
         data-chart-points="{{ series.points | json }}">
-        <input type="checkbox" checked data-chart-series="line-chart-series-{{ loop.index0 }}"> {{ series.name }}
+        <input type="checkbox" checked> {{ series.name }}
       </label>
       {% endfor %}
     </fieldset>
@@ -180,7 +179,7 @@
       width: 100%;
     }
 
-    .daily-baseline {
+    .chart-baseline {
       stroke: var(--pico-muted-border-color);
       stroke-width: 1;
     }
@@ -191,28 +190,12 @@
       stroke-dasharray: 2 4;
     }
 
-    .chart-point {
-      opacity: 0.5;
+    .chart-segment.is-active,
+    .chart-segment:focus {
+      filter: brightness(1.25);
+      outline: none;
     }
 
-    .chart-point.is-active,
-    .chart-point:focus {
-      opacity: 1;
-    }
-
-    .series-line {
-      fill: none;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      stroke-width: 2;
-      vector-effect: non-scaling-stroke;
-    }
-
-    .chart-line[data-kind="expense"] .series-line {
-      stroke-dasharray: 4 3;
-    }
-
-    .chart-line-key,
     .series-controls {
       font-size: 0.85rem;
       display: flex;
@@ -227,23 +210,6 @@
         white-space: nowrap;
       }
     }
-
-    .chart-line-key {
-      color: var(--pico-muted-color);
-      margin: 0.5rem 0;
-
-      span {
-        width: 1.5rem;
-        border-top: 1px solid currentColor;
-      }
-
-      .expense-line-key {
-        border-top-style: dashed;
-        margin-left: 0.5rem;
-      }
-    }
-
-    .series-controls {}
   }
 </style>
 {% endblock %}
@@ -270,198 +236,146 @@
     const AXIS_OFFSET = 20;
     const BOTTOM_PADDING = 12;
     const LEFT = Number(chart.dataset.plotLeft);
-    const RIGHT = Number(chart.dataset.plotRight);
-    const WIDTH = RIGHT - LEFT;
     const AXIS_Y = HEIGHT - BOTTOM_PADDING;
     const PLOT_BOTTOM = AXIS_Y - AXIS_OFFSET;
     const PLOT_HEIGHT = PLOT_BOTTOM - TOP_PADDING;
+    const MAX_DAILY_BARS = 62;
+    const MAX_BAR_WIDTH = 64;
+    const DAY_MS = 24 * 60 * 60 * 1000;
     const controls = document.getElementById("chart_series_controls");
     const series = [...controls.querySelectorAll("label")].map(label => ({
+      label,
+      input: label.querySelector("input"),
       name: label.dataset.series,
       color: label.style.getPropertyValue("--series-color"),
       points: JSON.parse(label.dataset.chartPoints),
+      amounts: new Map(),
     }));
-    const pointsData = series.flatMap(item => item.points);
-    const days = [...new Set(pointsData.map(point => point.day))].sort();
-    const maximum = Math.max(1, ...pointsData.map(point => Math.abs(point.amount)));
-    const lastIndex = Math.max(1, days.length - 1);
+    const days = series.flatMap(item => item.points.map(point => point.day)).sort();
+    const firstDay = new Date(days[0]);
+    const lastDay = new Date(days[days.length - 1]);
+    const monthly = (lastDay - firstDay) / DAY_MS + 1 > MAX_DAILY_BARS;
+    const periodOf = day => monthly ? day.slice(0, 7) : day;
 
-    const element = (name, attributes = {}, content) => {
+    // Includes periods without expenses, so the time axis is continuous.
+    const periods = [];
+    const cursor = new Date(firstDay);
+    if (monthly) cursor.setUTCDate(1);
+    while (cursor <= lastDay) {
+      periods.push(periodOf(cursor.toISOString().slice(0, 10)));
+      if (monthly) cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+      else cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+
+    for (const {points, amounts} of series) {
+      for (const point of points) {
+        const period = periodOf(point.day);
+        amounts.set(period, (amounts.get(period) || 0) + point.amount);
+      }
+      // A bar cannot show a period where refunds exceed the expenses.
+      for (const [period, amount] of amounts) if (amount <= 0) amounts.delete(period);
+    }
+
+    const append = (parent, name, attributes, content) => {
       const element = document.createElementNS(NS, name);
       for (const [attribute, value] of Object.entries(attributes)) element.setAttribute(attribute, value);
       if (content !== undefined) element.textContent = content;
-      return element;
+      return parent.appendChild(element);
     };
-    const append = (parent, name, attributes, content) => parent.appendChild(element(name, attributes, content));
 
-    chart.replaceChildren();
+    let activeSegment;
+    let previewSeries;
 
-    for (const fraction of [1, 0.75, 0.5, 0.25, 0]) {
-      const y = TOP_PADDING + PLOT_HEIGHT * (1 - fraction);
-      append(chart, "line", {class: "amount-grid", x1: LEFT, y1: y, x2: RIGHT, y2: y});
-      append(chart, "text", {class: "muted amount-label", x: LEFT - 8, y, dy: "0.35em", "text-anchor": "end"}, (maximum * fraction).toFixed(2));
-    }
-    append(chart, "line", {class: "daily-baseline", x1: LEFT, y1: TOP_PADDING, x2: LEFT, y2: PLOT_BOTTOM});
-    append(chart, "line", {class: "daily-baseline", x1: LEFT, y1: PLOT_BOTTOM, x2: RIGHT, y2: PLOT_BOTTOM});
-
-    for (const [seriesIndex, {name, color, points}] of series.entries()) {
-      const group = element("g", {
-        id: "line-chart-series-" + seriesIndex,
-        class: "chart-series",
-        fill: color,
-      });
-      for (const kind of ["income", "expense"]) {
-        const daily = new Map(points.filter(point => point.transaction_type === kind).map(point => [point.day, point]));
-        const coordinates = days.map((day, index) => {
-          const amount = daily.get(day)?.amount || 0;
-          return {
-            x: LEFT + WIDTH * index / lastIndex,
-            y: TOP_PADDING + PLOT_HEIGHT * (1 - amount / maximum),
-            amount,
-            tooltip: day + " · " + name + " · " + kind + ": " + amount.toFixed(2),
-          };
-        });
-        const line = element("g", {class: "chart-line", "data-kind": kind});
-        const path = element("path", {
-          class: "series-line",
-          d: coordinates.map((point, index) => (index ? "L" : "M") + point.x.toFixed(1) + "," + point.y.toFixed(1)).join(""),
-          stroke: color,
-        });
-        line.appendChild(path);
-        for (const point of coordinates) line.appendChild(element("circle", {
-          class: "chart-point", cx: point.x, cy: point.y, r: 2.5, tabindex: 0,
-          "aria-label": point.tooltip, "data-chart-tooltip": point.tooltip, "data-chart-amount": point.amount,
-        }));
-        group.appendChild(line);
-      }
-      chart.appendChild(group);
-    }
-
-    if (!series.length) {
-      append(chart, "text", {class: "muted", x: 0, y: 56}, "No transactions to display.");
-    } else {
-      const labelCount = Math.min(days.length, 7);
-      for (let index = 0; index < labelCount; index++) {
-        const dayIndex = labelCount === 1 ? 0 : Math.round(index * (days.length - 1) / (labelCount - 1));
-        const x = LEFT + WIDTH * dayIndex / lastIndex;
-        append(chart, "text", {
-          class: "muted daily-label", x, y: AXIS_Y, "text-anchor": index === 0 ? "start" : index + 1 === labelCount ? "end" : "middle",
-        }, days[dayIndex]);
-      }
-    }
-
-    const points = [...chart.querySelectorAll(".chart-point")];
-    const lines = [...chart.querySelectorAll(".chart-line")];
-    const controlInputs = [...controls.querySelectorAll("[data-chart-series]")];
-    let activePoint;
-    let previewSeries = null;
-
-    function updateVisibility() {
-      for (const input of controlInputs) {
-        const series = document.getElementById(input.dataset.chartSeries);
-        const visible = previewSeries ? series.id === previewSeries : input.checked;
-        series.style.display = visible ? "" : "none";
-      }
-      for (const line of lines) {
-        line.style.opacity = activePoint && line !== activePoint.parentElement ? "0.2" : "1";
-      }
-    }
-
-    const pointPositions = points.map(point => ({
-      point,
-      fraction: (point.cx.baseVal.value - LEFT) / WIDTH,
-    }));
-    const dateLabels = [...chart.querySelectorAll(".daily-label")].map(label => ({
-      label,
-      fraction: (Number(label.getAttribute("x")) - LEFT) / WIDTH,
-    }));
-    const gridLines = [...chart.querySelectorAll("line")]
-      .filter(line => Number(line.getAttribute("x2")) === RIGHT);
-    const seriesPaths = lines.map(series => ({
-      path: series.querySelector(".series-line"),
-      points: [...series.querySelectorAll(".chart-point")],
-    }));
-    const amountLabels = [...chart.querySelectorAll(".amount-label")];
-
-    function updateYAxis() {
-      const visible = new Set(controlInputs.filter(input => input.checked).map(input => input.dataset.chartSeries));
-      const maximum = Math.max(1, ...series
-        .filter((_, index) => visible.has("line-chart-series-" + index))
-        .flatMap(item => item.points.map(point => Math.abs(point.amount))));
-      amountLabels.forEach((label, index) => label.textContent = (maximum * (1 - index / 4)).toFixed(2));
-      for (const point of points) {
-        const amount = Number(point.dataset.chartAmount);
-        point.setAttribute("cy", TOP_PADDING + PLOT_HEIGHT * (1 - amount / maximum));
-      }
-      for (const {path, points} of seriesPaths) path.setAttribute("d", points.map((point, index) =>
-        `${index ? "L" : "M"}${point.cx.baseVal.value},${point.cy.baseVal.value}`
-      ).join(""));
-    }
-
-    function resizeChart() {
+    function render() {
       const width = chart.getBoundingClientRect().width;
       if (!width) return;
-      const right = Math.max(LEFT + 1, width - 20);
-      const plotWidth = right - LEFT;
-      for (const {point, fraction} of pointPositions) point.setAttribute("cx", LEFT + fraction * plotWidth);
-      for (const {path, points} of seriesPaths) {
-        path.setAttribute("d", points.map((point, index) =>
-          `${index ? "L" : "M"}${point.cx.baseVal.value},${point.cy.baseVal.value}`
-        ).join(""));
-      }
-      for (const line of gridLines) line.setAttribute("x2", right);
-      const count = Math.min(dateLabels.length, Math.max(2, Math.floor(plotWidth / 90) + 1));
-      const visible = new Set(Array.from({length: count}, (_, index) =>
-        count === 1 ? 0 : Math.round(index * (dateLabels.length - 1) / (count - 1))
-      ));
-      dateLabels.forEach(({label, fraction}, index) => {
-        label.setAttribute("x", LEFT + fraction * plotWidth);
-        label.style.display = visible.has(index) ? "" : "none";
-      });
       setTooltip();
+      chart.replaceChildren();
+      if (!series.length) {
+        append(chart, "text", {class: "muted", x: 0, y: 56}, "No expenses to display.");
+        return;
+      }
+
+      const right = Math.max(LEFT + 1, width - 20);
+      const slotWidth = (right - LEFT) / periods.length;
+      const barWidth = Math.min(MAX_BAR_WIDTH, slotWidth * 0.75);
+      const centerOf = index => LEFT + slotWidth * (index + 0.5);
+      const visible = series.filter(item => item.input.checked);
+      const totals = periods.map(period =>
+        visible.reduce((total, item) => total + (item.amounts.get(period) || 0), 0)
+      );
+      const maximum = Math.max(1, ...totals);
+
+      for (const fraction of [1, 0.75, 0.5, 0.25, 0]) {
+        const y = TOP_PADDING + PLOT_HEIGHT * (1 - fraction);
+        append(chart, "line", {class: "amount-grid", x1: LEFT, y1: y, x2: right, y2: y});
+        append(chart, "text", {class: "muted", x: LEFT - 8, y, dy: "0.35em", "text-anchor": "end"}, (maximum * fraction).toFixed(2));
+      }
+
+      const stacked = periods.map(() => 0);
+      for (const item of visible) {
+        item.group = append(chart, "g", {fill: item.color});
+        for (const [index, period] of periods.entries()) {
+          const amount = item.amounts.get(period);
+          if (!amount) continue;
+          stacked[index] += amount;
+          const text = `${period} · ${item.name}: ${amount.toFixed(2)} (total ${totals[index].toFixed(2)})`;
+          append(item.group, "rect", {
+            class: "chart-segment",
+            x: centerOf(index) - barWidth / 2,
+            y: PLOT_BOTTOM - PLOT_HEIGHT * stacked[index] / maximum,
+            width: barWidth,
+            height: PLOT_HEIGHT * amount / maximum,
+            tabindex: 0,
+            "aria-label": text,
+            "data-chart-tooltip": text,
+          });
+        }
+      }
+
+      append(chart, "line", {class: "chart-baseline", x1: LEFT, y1: TOP_PADDING, x2: LEFT, y2: PLOT_BOTTOM});
+      append(chart, "line", {class: "chart-baseline", x1: LEFT, y1: PLOT_BOTTOM, x2: right, y2: PLOT_BOTTOM});
+
+      const labelStep = Math.ceil((monthly ? 70 : 95) / slotWidth);
+      for (let index = 0; index < periods.length; index += labelStep) {
+        append(chart, "text", {class: "muted", x: centerOf(index), y: AXIS_Y, "text-anchor": "middle"}, periods[index]);
+      }
+      updatePreview();
     }
 
-    function setTooltip(point) {
-      activePoint?.classList.remove("is-active");
-      activePoint = point;
-      updateVisibility();
-      tooltip.hidden = !point;
-      if (!point) return;
-      point.classList.add("is-active");
-      tooltip.dataset.tooltip = point.dataset.chartTooltip;
-      tooltip.setAttribute("aria-label", point.dataset.chartTooltip);
-      tooltip.hidden = false;
+    // Dims the other series, since hiding them would leave segments floating.
+    function updatePreview() {
+      for (const item of series) {
+        if (item.group) item.group.style.opacity = previewSeries?.input.checked && item !== previewSeries ? "0.2" : "";
+      }
+    }
 
-      // Position the HTML tooltip using the SVG's actual screen coordinates.
-      const position = new DOMPoint(point.cx.baseVal.value, point.cy.baseVal.value)
-        .matrixTransform(point.getScreenCTM());
-      tooltip.dataset.placement = position.y < 100 ? "bottom" : "top";
+    function setTooltip(segment) {
+      activeSegment?.classList.remove("is-active");
+      activeSegment = segment;
+      tooltip.hidden = !segment;
+      if (!segment) return;
+      segment.classList.add("is-active");
+      tooltip.dataset.tooltip = segment.dataset.chartTooltip;
+      tooltip.setAttribute("aria-label", segment.dataset.chartTooltip);
+
+      const box = segment.getBoundingClientRect();
+      const below = box.top < 100;
+      tooltip.dataset.placement = below ? "bottom" : "top";
       const bubble = getComputedStyle(tooltip, "::before");
       const width = parseFloat(bubble.width) + parseFloat(bubble.paddingLeft) + parseFloat(bubble.paddingRight);
       const margin = Math.min(width / 2 + 12, window.innerWidth / 2);
-      tooltip.style.left = `${Math.max(margin, Math.min(window.innerWidth - margin, position.x))}px`;
-      tooltip.style.top = `${position.y + (position.y < 100 ? 8 : -8)}px`;
+      tooltip.style.left = `${Math.max(margin, Math.min(window.innerWidth - margin, box.left + box.width / 2))}px`;
+      tooltip.style.top = `${below ? box.bottom + 8 : box.top - 8}px`;
     }
 
     chart.addEventListener("pointermove", event => {
-      const matrix = chart.getScreenCTM();
-      if (!matrix) return;
-      let closest;
-      let distance = 20;
-      for (const point of points) {
-        if (point.closest(".chart-series").style.display === "none") continue;
-        const position = new DOMPoint(point.cx.baseVal.value, point.cy.baseVal.value).matrixTransform(matrix);
-        const candidate = Math.hypot(event.clientX - position.x, event.clientY - position.y);
-        if (candidate < distance) {
-          closest = point;
-          distance = candidate;
-        }
-      }
-      setTooltip(closest);
+      const segment = event.target.closest(".chart-segment");
+      if (segment !== activeSegment) setTooltip(segment);
     });
     chart.addEventListener("pointerleave", () => setTooltip());
     chart.addEventListener("focusin", event => {
-      if (event.target.matches(".chart-point")) setTooltip(event.target);
+      if (event.target.matches(".chart-segment")) setTooltip(event.target);
     });
     chart.addEventListener("focusout", () => setTooltip());
     chart.addEventListener("keydown", event => {
@@ -470,34 +384,27 @@
 
     // Batsignal dispatches destroy when navigating away from this dashboard.
     const lifecycle = new AbortController();
-    const resizeObserver = new ResizeObserver(resizeChart);
+    const resizeObserver = new ResizeObserver(render);
     resizeObserver.observe(chart);
     chart.addEventListener("destroy", () => {
       resizeObserver.disconnect();
       lifecycle.abort();
     }, {once: true});
     window.addEventListener("scroll", () => setTooltip(), {capture: true, passive: true, signal: lifecycle.signal});
-    resizeChart();
+    render();
 
-    for (const input of controlInputs) {
-      const label = input.closest("label");
-      label.addEventListener("pointerenter", event => {
-        if (event.pointerType === "touch") return;
-        previewSeries = input.dataset.chartSeries;
-        setTooltip();
-      });
-      const clearPreview = () => {
-        previewSeries = null;
-        setTooltip();
+    for (const item of series) {
+      const preview = value => {
+        previewSeries = value;
+        updatePreview();
       };
-      label.addEventListener("pointerleave", clearPreview);
-      label.addEventListener("pointercancel", clearPreview);
-      input.addEventListener("change", () => {
-        updateYAxis();
-        setTooltip();
+      item.label.addEventListener("pointerenter", event => {
+        if (event.pointerType !== "touch") preview(item);
       });
+      item.label.addEventListener("pointerleave", () => preview());
+      item.label.addEventListener("pointercancel", () => preview());
+      item.input.addEventListener("change", render);
     }
-    updateVisibility();
   })();
 </script>
 {% endblock %}
