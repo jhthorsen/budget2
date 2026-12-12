@@ -4,8 +4,8 @@
       on:click="const u = new URL('/transactions', location); u.search = location.search; u.searchParams.set('date', '{{ transaction.processed_at }}'); el.href = u.pathname + u.search">{{
       transaction.processed_at }}</a></td>
   <td><a href="/dashboard/transactions/{{ transaction.id }}" data-history="none">{{ transaction.description }}</a></td>
-  <td><a href="/transactions" on:load
-      on:click="const u = new URL('/transactions', location); u.search = location.search; u.searchParams.set('account', '{{ transaction.account_id }}'); el.href = u.pathname + u.search">{{
+  <td><a href="/transactions" data-account="{{ transaction.account_name }}" on:load
+      on:click="const u = new URL('/transactions', location); u.search = location.search; u.searchParams.set('account', el.dataset.account); el.href = u.pathname + u.search">{{
       transaction.account_name }}</a></td>
   <td><a href="/transactions" on:load
       on:click="const u = new URL('/transactions', location); u.search = location.search; u.searchParams.set('category', '{{ transaction.category_id }}'); el.href = u.pathname + u.search">{{

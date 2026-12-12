@@ -40,6 +40,15 @@ impl Account {
         Ok(())
     }
 
+    /// Friendly name, falling back to the account name; used by the transaction filter.
+    pub fn display_name(&self) -> &str {
+        if self.friendly.is_empty() {
+            &self.name
+        } else {
+            &self.friendly
+        }
+    }
+
     pub fn in_storage(&self) -> bool {
         self.id > 0
     }

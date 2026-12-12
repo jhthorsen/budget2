@@ -49,7 +49,7 @@ pub struct DashboardQuery {
     /// Case-insensitive substring to find in the transaction description.
     #[serde(default)]
     description: String,
-    /// Account selector from the account filter; an empty or invalid value means all accounts.
+    /// Friendly account name from the account filter; an empty value means all accounts.
     #[serde(default)]
     account: String,
     /// Category selector from the category filter; `0` represents uncategorized transactions.
@@ -80,7 +80,7 @@ impl DashboardQuery {
         model::TransactionFilters {
             date: (!self.date.trim().is_empty()).then_some(self.date.trim()),
             description: (!self.description.trim().is_empty()).then_some(self.description.trim()),
-            account_id: self.account.parse().ok(),
+            account: (!self.account.trim().is_empty()).then_some(self.account.as_str()),
             category_id: self.category.parse().ok(),
             minimum_amount: self.amount.parse().ok(),
         }
@@ -102,10 +102,6 @@ impl DashboardQuery {
             .unwrap_or_default()
     }
 
-    fn account_id(&self) -> i64 {
-        self.account.parse().unwrap_or(-1)
-    }
-
     fn category_id(&self) -> i64 {
         self.category.parse().unwrap_or(-1)
     }
@@ -121,7 +117,7 @@ pub struct DashboardTemplate {
     formatted_expenses: String,
     transaction_count: i64,
     uncategorized_count: i64,
-    transaction_filter_accounts: Vec<model::TransactionFilterOption>,
+    transaction_filter_accounts: Vec<String>,
     transaction_filter_categories: Vec<model::TransactionFilterOption>,
     filters: DashboardQuery,
     chart_series: Vec<ChartSeries>,
@@ -341,13 +337,60 @@ mod tests {
                 "/dashboard?date=2026&description=&account=&category=&amount=",
                 false,
             ),
-            ("/dashboard?account=3", true),
+            ("/dashboard?account=Checking", true),
             ("/dashboard?category=0", true),
             ("/dashboard?description=rent", true),
             ("/dashboard?date=2026&amount=10", true),
         ] {
             let query = Query::<DashboardQuery>::try_from_uri(&url.parse().unwrap()).unwrap();
             assert_eq!(query.has_transaction_filters(), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn filters_on_the_friendly_account_name() {
+        for (url, expected) in [
+            ("/transactions", None),
+            ("/transactions?account=", None),
+            (
+                "/transactions?account=Joint%20%26%20Bills",
+                Some("Joint & Bills"),
+            ),
+            ("/transactions?account=Alex%27s+Card", Some("Alex's Card")),
+        ] {
+            let query = Query::<DashboardQuery>::try_from_uri(&url.parse().unwrap()).unwrap();
+            assert_eq!(query.filters().account, expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn transactions_link_to_the_friendly_account_name() {
+        let transaction = || model::Transaction {
+            id: 1,
+            account_id: 42,
+            category_id: 0,
+            transaction_type: "expense".into(),
+            amount: 10.0,
+            description: "Rent".into(),
+            processed_at: "2026-01-02".into(),
+            account_name: "Alex's Card".into(),
+            category_name: "Uncategorized".into(),
+        };
+        let rows = TransactionRowsTemplate {
+            transactions: vec![transaction()],
+            has_more_transactions: false,
+            next_transaction_offset: 60,
+        };
+        let saved = TransactionSavedTemplate {
+            transaction: transaction(),
+        };
+        for html in [rows.render().unwrap(), saved.render().unwrap()] {
+            assert!(html.contains(r#"data-account="Alex&#39;s Card""#), "{html}");
+            assert!(
+                html.contains("set('account', el.dataset.account)"),
+                "{html}"
+            );
+            assert!(!html.contains("42"), "{html}");
         }
     }
 

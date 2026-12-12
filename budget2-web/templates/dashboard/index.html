@@ -37,9 +37,8 @@
   </section>
 
   <section class="breakdown-panel">
-    <h1 id="chart-title">{% if filters.account_id() == -1 %}Expenses by account{% else %}Expenses by category in {% for
-      account in transaction_filter_accounts %}{% if account.id == filters.account_id() %}{{ account.name }}{% endif
-      %}{% endfor %}{% endif %}</h1>
+    <h1 id="chart-title">{% if filters.account.trim().is_empty() %}Expenses by account{% else %}Expenses by category in {{
+      filters.account }}{% endif %}</h1>
     {% include "dashboard/date_range.html" %}
     <svg class="transactions-chart" width="100%" height="300" data-plot-left="90" role="img"
       aria-labelledby="chart-title">
@@ -68,32 +67,34 @@
               <th class="text-right nowrap">Amount</th>
             </tr>
             <tr class="transaction-filters">
-              <th style="min-width:8em">
+              <th style="padding:0.1rem;min-width:10em">
                 <label data-tooltip="Filter by 2026-03, 2026-03-10 or 2026-01..2026-03">
                   <span class="visually-hidden">Filter by date</span>
-                  <input name="date" type="search" value="{{ filters.date }}" aria-label="Filter by month, date or date range">
+                  <input name="date" type="search" value="{{ filters.date }}"
+                    aria-label="Filter by month, date or date range">
                 </label>
               </th>
-              <th>
+              <th style="padding:0.1rem">
                 <label data-tooltip="Filter by description">
                   <span class="visually-hidden">Filter by description</span>
                   <input name="description" type="search" value="{{ filters.description }}"
                     aria-label="Filter by description">
                 </label>
               </th>
-              <th>
+              <th style="padding:0.1rem;min-width:8em">
                 <label>
                   <span class="visually-hidden">Filter by account</span>
                   <select name="account" aria-label="Filter by account">
                     <option value="">All accounts</option>
                     {% for account in transaction_filter_accounts %}
-                    <option value="{{ account.id }}" {% if account.id==filters.account_id() %} selected{% endif %}>{{
-                      account.name }}</option>
+                    <option value="{{ account }}" {% if account.as_str()==filters.account.as_str() %}
+                      selected{% endif %}>{{
+                      account }}</option>
                     {% endfor %}
                   </select>
                 </label>
               </th>
-              <th>
+              <th style="padding:0.1rem;min-width:8em">
                 <label>
                   <span class="visually-hidden">Filter by category</span>
                   <select name="category" aria-label="Filter by category">
@@ -105,7 +106,7 @@
                   </select>
                 </label>
               </th>
-              <th class="text-right nowrap">
+              <th class="text-right nowrap" style="padding:0.1rem">
                 <label data-tooltip="Filter by minium amount">
                   <span class="visually-hidden">Minimum amount</span>
                   <input id="filter-amount" name="amount" type="number" min="0" step="0.01" value="{{ filters.amount }}"

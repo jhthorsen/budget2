@@ -1,5 +1,5 @@
 use super::transactions::{date_period, format_amount, report_months};
-use super::{Dashboard, DateFilter, Pool, Role, TransactionFilterOption};
+use super::{Dashboard, DateFilter, Pool, Role};
 use chrono::{Months, NaiveDate};
 use std::collections::HashMap;
 
@@ -33,9 +33,7 @@ pub struct MonthlyTable {
 /// One column in the monthly table.
 #[derive(Debug)]
 pub struct MonthlyAccount {
-    /// Account identifier used by the transaction filter.
-    pub id: i64,
-    /// Friendly account name, falling back to the account name.
+    /// Friendly account name, falling back to the account name; used by the transaction filter.
     pub name: String,
     pub total: MonthlyAmount,
     /// Total divided by the number of months in the table.
@@ -135,7 +133,7 @@ impl MonthlyTable {
 
     /// Arranges `(account, month, amount)` sums for the days from `start` until `end`.
     fn build(
-        accounts: Vec<TransactionFilterOption>,
+        accounts: Vec<String>,
         sums: Vec<(String, String, f64)>,
         start: NaiveDate,
         end: NaiveDate,
@@ -147,7 +145,7 @@ impl MonthlyTable {
         let mut columns: Vec<_> = accounts
             .into_iter()
             .filter_map(|account| {
-                let amounts = by_account.remove(&account.name)?;
+                let amounts = by_account.remove(&account)?;
                 let total: f64 = amounts.values().sum();
                 Some((account, amounts, total))
             })
@@ -181,8 +179,7 @@ impl MonthlyTable {
             accounts: columns
                 .into_iter()
                 .map(|(account, _, total)| MonthlyAccount {
-                    id: account.id,
-                    name: account.name,
+                    name: account,
                     total: MonthlyAmount(total),
                     average: MonthlyAmount(total / month_count),
                 })
@@ -274,12 +271,12 @@ mod tests {
             .collect()
     }
 
-    /// Account id, name, total, and average of each column.
-    fn columns(table: &MonthlyTable) -> Vec<(i64, &str, f64, f64)> {
+    /// Account name, total, and average of each column.
+    fn columns(table: &MonthlyTable) -> Vec<(&str, f64, f64)> {
         table
             .accounts
             .iter()
-            .map(|a| (a.id, a.name.as_str(), a.total.0, a.average.0))
+            .map(|a| (a.name.as_str(), a.total.0, a.average.0))
             .collect()
     }
 
@@ -288,7 +285,7 @@ mod tests {
         let table = table(&pool(TRANSACTIONS).await, "2026-01..2026-03").await;
         assert_eq!(
             columns(&table),
-            [(2, "Card", 300.0, 100.0), (1, "Cash", 35.0, 35.0 / 3.0)]
+            [("Card", 300.0, 100.0), ("Cash", 35.0, 35.0 / 3.0)]
         );
         assert_eq!(
             rows(&table),
@@ -338,7 +335,7 @@ mod tests {
         .await;
         let table = table(&pool, "").await;
         assert_eq!(table.months.len(), 12);
-        assert_eq!(columns(&table), [(1, "Cash", 6.0, 0.5)]);
+        assert_eq!(columns(&table), [("Cash", 6.0, 0.5)]);
     }
 
     #[tokio::test]
@@ -409,7 +406,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(columns(&table), [(1, "Cash", 9000.0, 4500.0)]);
+        assert_eq!(columns(&table), [("Cash", 9000.0, 4500.0)]);
         assert_eq!(
             rows(&table),
             [
@@ -430,15 +427,19 @@ mod tests {
             assert!(!table.accounts.is_empty());
             let mut links = Vec::new();
             for (index, account) in table.accounts.iter().enumerate() {
-                links.push((table.date.as_str(), account.id, account.total));
+                links.push((table.date.as_str(), account.name.as_str(), account.total));
                 for month in &table.months {
-                    links.push((month.date.as_str(), account.id, month.amounts[index]));
+                    links.push((
+                        month.date.as_str(),
+                        account.name.as_str(),
+                        month.amounts[index],
+                    ));
                 }
             }
-            for (date, account_id, amount) in links {
+            for (date, account, amount) in links {
                 let filters = TransactionFilters {
                     date: Some(date),
-                    account_id: Some(account_id),
+                    account: Some(account),
                     ..Default::default()
                 };
                 let report = Dashboard::report(&pool, 1, 1, Role::Manager, filters)
@@ -448,7 +449,7 @@ mod tests {
                     TransactionType::Income => report.income,
                     TransactionType::Expense => report.expenses,
                 };
-                assert_eq!(total, amount.0, "{date} {account_id}");
+                assert_eq!(total, amount.0, "{date} {account}");
             }
         }
     }

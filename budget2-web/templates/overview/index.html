@@ -39,7 +39,7 @@
         <tr>
           <th scope="col">Month</th>
           {% for account in table.accounts %}
-          <th scope="col"><a href="/transactions?date={{ table.date }}&amp;account={{ account.id }}">{{ account.name }}</a></th>
+          <th scope="col"><a href="/transactions?date={{ table.date }}&amp;account={{ account.name|urlencode }}">{{ account.name }}</a></th>
           {% endfor %}
         </tr>
       </thead>
@@ -48,7 +48,7 @@
         <tr>
           <th scope="row"><a href="/transactions?date={{ month.date }}">{{ month.label }}</a></th>
           {% for amount in month.amounts %}
-          <td><a href="/transactions?date={{ month.date }}&amp;account={{ table.accounts[loop.index0].id }}" {% if amount.is_zero() %} class="muted" {% endif %}>{{ amount }}</a></td>
+          <td><a href="/transactions?date={{ month.date }}&amp;account={{ table.accounts[loop.index0].name|urlencode }}" {% if amount.is_zero() %} class="muted" {% endif %}>{{ amount }}</a></td>
           {% endfor %}
         </tr>
         {% endfor %}
@@ -57,7 +57,7 @@
         <tr>
           <th scope="row">Total</th>
           {% for account in table.accounts %}
-          <td><a href="/transactions?date={{ table.date }}&amp;account={{ account.id }}">{{ account.total }}</a></td>
+          <td><a href="/transactions?date={{ table.date }}&amp;account={{ account.name|urlencode }}">{{ account.total }}</a></td>
           {% endfor %}
         </tr>
         <tr>

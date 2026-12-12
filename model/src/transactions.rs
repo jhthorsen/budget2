@@ -12,8 +12,8 @@ pub struct Dashboard {
     pub transaction_count: i64,
     /// Number of matching transactions whose category is unset.
     pub uncategorized_count: i64,
-    /// Accounts available in the transaction filter for this user.
-    pub transaction_filter_accounts: Vec<TransactionFilterOption>,
+    /// Friendly account names available in the transaction filter for this user.
+    pub transaction_filter_accounts: Vec<String>,
     /// Categories available in the transaction filter, including uncategorized when present.
     pub transaction_filter_categories: Vec<TransactionFilterOption>,
     /// Daily totals grouped by account or category and transaction type.
@@ -37,11 +37,11 @@ pub struct Transaction {
     pub id: i64,
     /// Date on which the transaction was processed.
     pub processed_at: String,
-    /// Account identifier used by the dashboard filter link.
+    /// Account the transaction belongs to.
     pub account_id: i64,
     /// Original transaction description.
     pub description: String,
-    /// Friendly account name, falling back to the account name.
+    /// Friendly account name, falling back to the account name; used by the dashboard filter link.
     pub account_name: String,
     /// Category identifier used by the dashboard filter link; zero means uncategorized.
     pub category_id: i64,
@@ -135,7 +135,7 @@ pub struct Transactions {
     pub has_more: bool,
 }
 
-/// An account or category choice for a transaction filter.
+/// A category choice for a transaction filter.
 #[derive(Debug, sqlx::FromRow)]
 pub struct TransactionFilterOption {
     /// Database identifier submitted when this option is selected.
@@ -166,8 +166,8 @@ pub struct TransactionFilters<'a> {
     pub date: Option<&'a str>,
     /// Optional case-insensitive substring matched against `description`.
     pub description: Option<&'a str>,
-    /// Optional account identifier.
-    pub account_id: Option<i64>,
+    /// Optional friendly account name, or the account name for accounts without one.
+    pub account: Option<&'a str>,
     /// Optional category identifier; `0` means no category.
     pub category_id: Option<i64>,
     /// Optional inclusive lower bound for `amount`.
@@ -272,7 +272,7 @@ impl Dashboard {
             role,
             &report_month,
             filters.date,
-            filters.account_id,
+            filters.account,
         )
         .await?;
         let (date_prefix, date_start, date_end) = date_conditions(filters.date);
@@ -290,8 +290,7 @@ impl Dashboard {
               and (? is null or t.processed_at >= ?)
               and (? is null or t.processed_at < ?)
               and (? is null or instr(lower(t.description), lower(?)) > 0)
-              and (? is null or coalesce(nullif(a.friendly, ''), a.name) =
-                (select coalesce(nullif(friendly, ''), name) from accounts where id = ? and household_id = ?))
+              and (? is null or coalesce(nullif(a.friendly, ''), a.name) = ?)
               and (? is null or (? = 0 and t.category_id is null) or t.category_id = ?)
               and (? is null or t.amount >= ?)"#,
         )
@@ -309,9 +308,8 @@ impl Dashboard {
             .bind(&date_end)
             .bind(filters.description)
             .bind(filters.description)
-            .bind(filters.account_id)
-            .bind(filters.account_id)
-            .bind(household_id)
+            .bind(filters.account)
+            .bind(filters.account)
             .bind(filters.category_id)
             .bind(filters.category_id)
             .bind(filters.category_id)
@@ -336,11 +334,11 @@ impl Dashboard {
         household_id: i64,
         viewer_id: i64,
         role: super::Role,
-    ) -> Result<(Vec<TransactionFilterOption>, Vec<TransactionFilterOption>), sqlx::Error> {
-        let accounts = sqlx::query_as::<_, TransactionFilterOption>(
-            r#"select min(id) as id, coalesce(nullif(friendly, ''), name) as name
+    ) -> Result<(Vec<String>, Vec<TransactionFilterOption>), sqlx::Error> {
+        let accounts = sqlx::query_scalar::<_, String>(
+            r#"select distinct coalesce(nullif(friendly, ''), name) as label
             from accounts where household_id = ? and (? != 'member' or user_id = ?)
-            group by coalesce(nullif(friendly, ''), name) order by name"#,
+            order by label"#,
         )
         .bind(household_id)
         .bind(role.as_str())
@@ -370,21 +368,21 @@ impl Dashboard {
         role: super::Role,
         report_month: &str,
         date_filter: Option<&str>,
-        account_id: Option<i64>,
+        account: Option<&str>,
     ) -> Result<Vec<LinePoint>, sqlx::Error> {
         let (start, end) = chart_interval(report_month, date_filter);
-        if let Some(account_id) = account_id {
+        if let Some(account) = account {
             sqlx::query_as::<_, LinePoint>(
                 r#"select t.processed_at as day, coalesce(c.name, 'Uncategorized') as series,
                 t.type as transaction_type, coalesce(group_concat(distinct nullif(trim(t.original_currency), '')), '') as original_currency,
                 sum(t.amount) as amount from transactions t left join categories c on c.id = t.category_id
                 join accounts a on a.id = t.account_id
                 where a.household_id = ? and (? = 'manager' or (? = 'assistant' and t.imported_by_user_id = ?) or (? = 'member' and a.user_id = ?))
-                and coalesce(nullif(a.friendly, ''), a.name) = (select coalesce(nullif(friendly, ''), name) from accounts where id = ? and household_id = ?)
+                and coalesce(nullif(a.friendly, ''), a.name) = ?
                 and t.processed_at >= ? and t.processed_at < ?
                 group by t.processed_at, t.category_id, t.type order by day, series, transaction_type"#,
             )
-            .bind(household_id).bind(role.as_str()).bind(role.as_str()).bind(viewer_id).bind(role.as_str()).bind(viewer_id).bind(account_id).bind(household_id).bind(&start).bind(&end)
+            .bind(household_id).bind(role.as_str()).bind(role.as_str()).bind(viewer_id).bind(role.as_str()).bind(viewer_id).bind(account).bind(&start).bind(&end)
             .fetch_all(pool).await
         } else {
             sqlx::query_as::<_, LinePoint>(
@@ -428,8 +426,7 @@ impl Dashboard {
               and (? is null or t.processed_at >= ?)
               and (? is null or t.processed_at < ?)
               and (? is null or instr(lower(t.description), lower(?)) > 0)
-              and (? is null or coalesce(nullif(a.friendly, ''), a.name) =
-                (select coalesce(nullif(friendly, ''), name) from accounts where id = ? and household_id = ?))
+              and (? is null or coalesce(nullif(a.friendly, ''), a.name) = ?)
               and (? is null or (? = 0 and t.category_id is null) or t.category_id = ?)
               and (? is null or t.amount >= ?)
             order by t.processed_at desc, t.id desc
@@ -449,9 +446,8 @@ impl Dashboard {
         .bind(&date_end)
         .bind(filters.description)
         .bind(filters.description)
-        .bind(filters.account_id)
-        .bind(filters.account_id)
-        .bind(household_id)
+        .bind(filters.account)
+        .bind(filters.account)
         .bind(filters.category_id)
         .bind(filters.category_id)
         .bind(filters.category_id)
@@ -597,14 +593,14 @@ mod tests {
         ] {
             sqlx::query(statement).execute(&pool).await.unwrap();
         }
-        for account_id in [None, Some(1)] {
+        for account in [None, Some("Checking")] {
             let report = Dashboard::report(
                 &pool,
                 1,
                 1,
                 crate::Role::Manager,
                 TransactionFilters {
-                    account_id,
+                    account,
                     ..Default::default()
                 },
             )
@@ -634,14 +630,13 @@ mod tests {
         }
 
         let filters = TransactionFilters {
-            account_id: Some(1),
+            account: Some("Checking"),
             ..Default::default()
         };
         let report = Dashboard::report(&pool, 1, 1, crate::Role::Manager, filters)
             .await
             .unwrap();
-        assert_eq!(report.transaction_filter_accounts.len(), 1);
-        assert_eq!(report.transaction_filter_accounts[0].name, "Checking");
+        assert_eq!(report.transaction_filter_accounts, ["Checking"]);
         assert_eq!(report.transaction_count, 2);
         assert_eq!(report.expenses, 30.0);
         assert_eq!(report.line_points.len(), 1);
@@ -652,6 +647,18 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(transactions.transactions.len(), 2);
+
+        // Neither an id nor the name hidden behind a friendly name matches.
+        for account in ["1", "Checking-1"] {
+            let filters = TransactionFilters {
+                account: Some(account),
+                ..Default::default()
+            };
+            let report = Dashboard::report(&pool, 1, 1, crate::Role::Manager, filters)
+                .await
+                .unwrap();
+            assert_eq!(report.transaction_count, 0, "{account}");
+        }
     }
 
     #[test]
